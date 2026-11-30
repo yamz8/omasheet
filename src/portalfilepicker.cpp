@@ -73,6 +73,15 @@ PortalFileFilter sheetFilter() {
             {{0, QStringLiteral("*.omasheet")}, {0, QStringLiteral("*.csv")}}};
 }
 
+PortalFileFilter openSheetFilter() {
+    return {PortalFilePicker::tr("Sheet files"),
+            {{0, QStringLiteral("*.omasheet")}, {0, QStringLiteral("*.csv")}, {0, QStringLiteral("*.xlsx")}}};
+}
+
+PortalFileFilter excelFilter() {
+    return {PortalFilePicker::tr("Excel files"), {{0, QStringLiteral("*.xlsx")}}};
+}
+
 PortalFileFilter csvFilter() {
     return {PortalFilePicker::tr("CSV files"), {{0, QStringLiteral("*.csv")}}};
 }
@@ -111,8 +120,8 @@ void PortalFilePicker::openSheet() {
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("multiple"), false);
     options.insert(QStringLiteral("current_folder"), portalPathBytes(openFolder()));
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{sheetFilter(), csvFilter(), allFilter()}));
-    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(sheetFilter()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{openSheetFilter(), excelFilter(), csvFilter(), allFilter()}));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(openSheetFilter()));
     requestFile(QStringLiteral("OpenFile"), tr("Open sheet"), options, Action::Open);
 }
 
@@ -124,7 +133,7 @@ void PortalFilePicker::saveSheet(const QUrl &suggestedUrl) {
     options.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath().isEmpty() ? openFolder()
                                                                                                       : target.absolutePath()));
     options.insert(QStringLiteral("current_name"), target.fileName());
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{sheetFilter(), csvFilter()}));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{sheetFilter(), excelFilter(), csvFilter()}));
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(sheetFilter()));
     requestFile(QStringLiteral("SaveFile"), tr("Save sheet"), options, Action::Save);
 }

@@ -60,6 +60,7 @@ inline int columnOfKey(quint64 id) { return int(id >> 32); }
 using WorkbookReader = bool (*)(const QString &path, const QByteArray &bytes, Workbook *book, WorkbookError *error);
 
 void registerWorkbookReader(const QString &suffix, WorkbookReader reader);
+bool workbookReaderRegistered(const QString &suffix);
 bool readRegisteredWorkbook(const QString &suffix, const QString &path, const QByteArray &bytes, Workbook *book,
                             WorkbookError *error);
 

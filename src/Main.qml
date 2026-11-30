@@ -114,10 +114,10 @@ ApplicationWindow {
 
     function save() {
         commitPending()
-        if (backend.path.length === 0)
-            filePicker.saveSheet(backend.suggestedSaveUrl)
-        else
+        if (backend.ownsFile)
             backend.save()
+        else
+            filePicker.saveSheet(backend.suggestedSaveUrl)
     }
 
     function saveAs() {
@@ -129,7 +129,7 @@ ApplicationWindow {
         choosing = true
         confirm.close()
         if (choice === "save") {
-            if (backend.path.length === 0) {
+            if (!backend.ownsFile) {
                 waitingForSave = true
                 filePicker.saveSheet(backend.suggestedSaveUrl)
             } else if (backend.save()) {
@@ -188,6 +188,7 @@ ApplicationWindow {
     // and on Linux Quit is Ctrl+Q.
     Shortcut { sequence: "Ctrl+Q"; enabled: !confirm.opened; onActivated: win.request("quit") }
     Shortcut { sequence: "Ctrl+Home"; enabled: !win.keysTaken; onActivated: backend.setCurrent(0, 0) }
+    Shortcut { sequence: "Ctrl+A"; enabled: !win.keysTaken; onActivated: backend.selectAll() }
     Shortcut { sequence: "Ctrl+T"; enabled: !win.keysTaken; onActivated: backend.addSheet() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + 1) % backend.sheetNames.length) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + backend.sheetNames.length - 1) % backend.sheetNames.length) }
@@ -371,6 +372,14 @@ ApplicationWindow {
                         anchors.top: parent.top
                         height: win.cellH
                         color: win.wash(0.08)
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                win.commitPending()
+                                backend.selectAll()
+                                keys.forceActiveFocus()
+                            }
+                        }
                     }
 
                     Flickable {
@@ -389,6 +398,7 @@ ApplicationWindow {
                                 model: backend.gridRows
                                 delegate: Rectangle {
                                     required property int index
+                                    objectName: index === 0 ? "rowHead0" : ""
                                     width: win.headW
                                     height: win.cellH
                                     readonly property bool current: index === backend.currentRow
@@ -401,6 +411,14 @@ ApplicationWindow {
                                         text: index + 1
                                         font.pixelSize: 12
                                         color: current ? theme.accentForeground : theme.foreground
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            win.commitPending()
+                                            backend.selectRow(index)
+                                            keys.forceActiveFocus()
+                                        }
                                     }
                                 }
                             }
@@ -438,6 +456,14 @@ ApplicationWindow {
                                     font.pixelSize: 12
                                     font.bold: true
                                     color: current ? theme.accentForeground : theme.foreground
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        win.commitPending()
+                                        backend.selectColumn(index)
+                                        keys.forceActiveFocus()
+                                    }
                                 }
                             }
                         }
@@ -650,6 +676,8 @@ ApplicationWindow {
                         { keys: "Ctrl+Tab", action: qsTr("Next sheet") },
                         { keys: "Ctrl+Shift+Tab", action: qsTr("Previous sheet") },
                         { keys: "Ctrl+Home", action: qsTr("Go to A1") },
+                        { keys: "Ctrl+A", action: qsTr("Select everything") },
+                        { keys: qsTr("Header"), action: qsTr("Select the row or column") },
                         { keys: "?  F1", action: qsTr("Show or hide the shortcuts") },
                         { keys: "Ctrl+Q", action: qsTr("Quit") }
                     ]

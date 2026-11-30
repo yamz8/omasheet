@@ -139,6 +139,10 @@ void registerWorkbookReader(const QString &suffix, WorkbookReader reader) {
     readers().insert(suffix.toLower(), reader);
 }
 
+bool workbookReaderRegistered(const QString &suffix) {
+    return readers().contains(suffix.toLower());
+}
+
 bool readRegisteredWorkbook(const QString &suffix, const QString &path, const QByteArray &bytes, Workbook *book,
                             WorkbookError *error) {
     const auto it = readers().constFind(suffix.toLower());

@@ -50,7 +50,7 @@ QString cliSummary() {
         "       omasheet new <file>\n"
         "       omasheet check <file> [--json]\n"
         "       omasheet eval <file> [--json]\n"
-        "       omasheet export <file> <out.csv> [--json]\n"
+        "       omasheet export <file> <out.csv|out.xlsx> [--json]\n"
         "       omasheet skill [install]\n"
         "       omasheet help\n"
         "\n"
@@ -164,11 +164,12 @@ int runCli(const QStringList &arguments) {
         if (path.isEmpty())
             return fail(QStringLiteral("Name a sheet."));
         if (output.isEmpty())
-            return fail(QStringLiteral("Name an output CSV file."));
+            return fail(QStringLiteral("Name an output file."));
         Backend sheet;
         if (!sheet.openPath(path))
             return fail(sheet.status());
-        if (!sheet.exportCsv(output))
+        const bool xlsx = output.endsWith(QLatin1String(".xlsx"), Qt::CaseInsensitive);
+        if (!(xlsx ? sheet.saveTo(output) : sheet.exportCsv(output)))
             return fail(sheet.status());
         if (parser.isSet(QStringLiteral("json")))
             printOut(QString::fromUtf8(

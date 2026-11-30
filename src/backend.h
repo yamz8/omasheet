@@ -38,6 +38,7 @@ class Backend : public QAbstractTableModel {
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(QUrl suggestedSaveUrl READ suggestedSaveUrl NOTIFY fileChanged)
+    Q_PROPERTY(bool ownsFile READ ownsFile NOTIFY fileChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -64,6 +65,7 @@ public:
     bool canUndo() const { return !m_undo.isEmpty(); }
     bool canRedo() const { return !m_redo.isEmpty(); }
     QUrl suggestedSaveUrl() const;
+    bool ownsFile() const { return m_ownsFile && !m_path.isEmpty(); }
     QStringList sheetNames() const;
     int activeSheet() const { return m_book.active; }
     int viewEpoch() const { return m_viewEpoch; }
@@ -83,6 +85,9 @@ public:
     Q_INVOKABLE void deleteRows();
     Q_INVOKABLE void insertColumns();
     Q_INVOKABLE void deleteColumns();
+    Q_INVOKABLE void selectRow(int row);
+    Q_INVOKABLE void selectColumn(int column);
+    Q_INVOKABLE void selectAll();
     Q_INVOKABLE void addSheet();
     Q_INVOKABLE void setActiveSheet(int index);
     Q_INVOKABLE int columnWidth(int column) const;
@@ -165,6 +170,9 @@ private:
     SheetValue valueAt(int row, int column, QSet<quint64> &visiting) const;
     void ensureSize(int rows, int columns);
     void place(int row, int column, bool keepAnchor);
+    void selectSpan(int anchorRow, int anchorColumn, int row, int column);
+    QString selectionStatus() const;
+    QString importNote(const QString &code) const;
     Box selection() const;
     int selectionCount() const;
     void commitChanges(QVector<Change> changes);
@@ -199,6 +207,8 @@ private:
     int m_anchorColumn = 0;
     bool m_editing = false;
     bool m_dirty = false;
+    bool m_ownsFile = true;
+    QStringList m_openNotes;
     QString m_path;
     Notice m_notice = Notice::None;
     QString m_noticeArg;

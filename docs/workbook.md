@@ -83,8 +83,10 @@ Set the cell's format with `Backend::setCellFormat`. Display goes through `forma
 
 ## Add an importer
 
+`.xlsx` and `.xlsm` are already read and written in `src/xlsx.cpp`. Do not add a second one. Another suffix registers the same way:
+
 ```cpp
-registerWorkbookReader(QStringLiteral("xlsx"), [](const QString &, const QByteArray &bytes, Workbook *book, WorkbookError *error) {
+registerWorkbookReader(QStringLiteral("ods"), [](const QString &, const QByteArray &bytes, Workbook *book, WorkbookError *error) {
     // Fill *book and return true, or set *error and return false.
     return false;
 });
@@ -92,8 +94,10 @@ registerWorkbookReader(QStringLiteral("xlsx"), [](const QString &, const QByteAr
 
 `open` tries a registered reader for the suffix before it decides the file is JSON or CSV. `.omasheet` and `.csv` stay built in. Report what you skipped; do not drop unknown cell keys if you can put them in `Cell::extra`.
 
-Saving Excel is a writer you add beside this, not a change to `writeWorkbook`. The native file remains version 2.
+Saving another format is a writer you add beside `writeWorkbook`. The native file remains version 2.
 
 ## What the window already does
 
 One active sheet is on screen. `sheetNames`, `activeSheet`, `setActiveSheet`, and `addSheet` switch sheets. `columnWidth` / `setColumnWidth` and `freezeRows` / `setFreezeRows` are stored and, for widths, used by the grid. Undo is per sheet and clears when you switch. Do not start a second undo stack.
+
+Paste of a copy made in this app shifts relative references, the same way fill does. A paste from another app does not. The status line sums the numbers in a selection. `selectRow`, `selectColumn`, and `selectAll` are already in the window.

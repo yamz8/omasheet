@@ -2,7 +2,7 @@
 
 Omasheet is a spreadsheet you drive from the keyboard. A cell holds text, a number, or a formula that starts with `=`.
 
-Open `examples/budget.omasheet` to see one. Save writes a version 2 workbook: several sheets, a display format on a cell, and column widths. Version 1 files still open. How to add a function, a number format, or an Excel reader is in `docs/workbook.md`.
+Open `examples/budget.omasheet` to see one. Save writes a version 2 workbook: several sheets, a display format on a cell, and column widths. Version 1 files still open. A `.xlsx` file opens as a copy: values, formulas, simple formats, and column widths come across, and charts, macros, and pivot tables are left out. Saving does not change that original. How to add a function or a number format is in `docs/workbook.md`.
 
 ## Shortcuts
 
@@ -27,7 +27,8 @@ Letter keys are for typing into a cell, so quit is Ctrl+Q.
 | Escape | Cancel editing |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z | Redo |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste. Paste adjusts relative references when the copy came from this sheet |
+| Ctrl+A | Select everything |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save as |
 | Ctrl+O | Open |
@@ -35,6 +36,7 @@ Letter keys are for typing into a cell, so quit is Ctrl+Q.
 | Ctrl+T | Add a sheet |
 | Ctrl+Tab | Next sheet |
 | Ctrl+Home | Go to A1 |
+| Click a header | Select that row or column |
 | ?, F1 | Show or hide the shortcuts |
 | Ctrl+Q | Quit |
 
@@ -48,7 +50,7 @@ Errors stay as formula tokens: `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#CYCLE!
 
 ## Files
 
-Save writes `.omasheet`, a JSON file that keeps the formulas. A `.csv` save keeps the text you typed. `omasheet export` writes the computed values.
+Save writes `.omasheet`, a JSON file that keeps the formulas. A `.csv` save keeps the text you typed. `omasheet export` writes computed values as CSV, or a `.xlsx` copy of the formulas and simple formats. Opening `.xlsx` does not adopt that file: the next save asks for an Omasheet file, so the Excel original stays as it is. The older `.xls` format does not open.
 
 ```
 omasheet check budget.omasheet

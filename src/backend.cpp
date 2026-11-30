@@ -1,8 +1,10 @@
 #include "backend.h"
 
 #include "formats.h"
+#include "xlsx.h"
 
 #include <QClipboard>
+#include <QMimeData>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -96,6 +98,8 @@ QString csvField(const QString &value, bool guard) {
 } // namespace
 
 Backend::Backend(QObject *parent) : QAbstractTableModel(parent) {
+    // Keeps the Excel reader linked in. A static library would otherwise drop it.
+    registerXlsxReader();
     resetSheet();
     m_savedBook = m_book;
 }
@@ -150,21 +154,71 @@ QString Backend::windowTitle() const {
     return documentName();
 }
 
+QString Backend::importNote(const QString &code) const {
+    if (code == QLatin1String("charts"))
+        return tr("charts");
+    if (code == QLatin1String("macros"))
+        return tr("macros");
+    if (code == QLatin1String("pivot"))
+        return tr("pivot tables");
+    if (code == QLatin1String("drawings"))
+        return tr("drawings");
+    if (code == QLatin1String("merged"))
+        return tr("merged cells");
+    if (code == QLatin1String("crosssheet"))
+        return tr("formulas that use another sheet");
+    if (code == QLatin1String("truncated"))
+        return tr("cells past the sheet limit");
+    if (code == QLatin1String("date1904"))
+        return tr("the 1904 date system");
+    return {};
+}
+
+QString Backend::selectionStatus() const {
+    const Box box = selection();
+    double sum = 0;
+    int numbers = 0;
+    for (int row = box.top; row <= box.bottom; ++row) {
+        for (int column = box.left; column <= box.right; ++column) {
+            const SheetValue value = valueAt(row, column);
+            if (value.type != SheetValue::Number)
+                continue;
+            sum += value.number;
+            ++numbers;
+        }
+    }
+    const QString count = tr("%Ln cells", "", selectionCount());
+    if (numbers == 0)
+        return count;
+    return tr("Sum %1 · %2").arg(SheetValue::fromNumber(sum).display(QLocale()), count);
+}
+
 QString Backend::status() const {
     if (m_editing)
         return tr("Editing %1").arg(address());
-    const SheetValue value = valueAt(m_currentRow, m_currentColumn);
-    if (value.isError())
-        return tr("Error in %1: %2").arg(address(), value.text);
     if (m_notice == Notice::Failed)
         return m_noticeArg;
     if (m_notice == Notice::Saved)
         return tr("Saved %1").arg(m_noticeArg);
-    if (m_notice == Notice::Opened)
-        return tr("Opened %1").arg(m_noticeArg);
-    const QString raw = rawText();
+    if (m_notice == Notice::Opened) {
+        if (m_ownsFile)
+            return tr("Opened %1").arg(m_noticeArg);
+        QStringList notes;
+        for (const QString &code : m_openNotes) {
+            const QString text = importNote(code);
+            if (!text.isEmpty())
+                notes << text;
+        }
+        if (notes.isEmpty())
+            return tr("Opened %1. The original is left unchanged.").arg(m_noticeArg);
+        return tr("Opened %1. Left out: %2. The original is left unchanged.").arg(m_noticeArg, notes.join(QStringLiteral(", ")));
+    }
     if (selectionCount() > 1)
-        return tr("%Ln cells", "", selectionCount());
+        return selectionStatus();
+    const SheetValue value = valueAt(m_currentRow, m_currentColumn);
+    if (value.isError())
+        return tr("Error in %1: %2").arg(address(), value.text);
+    const QString raw = rawText();
     if (raw.startsWith('=') && !value.display(QLocale()).isEmpty())
         return tr("%1 is %2").arg(address(), value.display(QLocale()));
     return tr("Ready");
@@ -179,10 +233,14 @@ bool Backend::statusIsError() const {
 }
 
 QUrl Backend::suggestedSaveUrl() const {
-    if (!m_path.isEmpty())
-        return QUrl::fromLocalFile(m_path);
     const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     const QString folder = documents.isEmpty() ? QDir::homePath() : documents;
+    if (!m_path.isEmpty() && m_ownsFile)
+        return QUrl::fromLocalFile(m_path);
+    if (!m_path.isEmpty()) {
+        const QFileInfo info(m_path);
+        return QUrl::fromLocalFile(QDir(info.absolutePath()).filePath(info.completeBaseName() + QStringLiteral(".omasheet")));
+    }
     return QUrl::fromLocalFile(QDir(folder).filePath(tr("Untitled") + QStringLiteral(".omasheet")));
 }
 
@@ -220,6 +278,34 @@ void Backend::extend(int dRow, int dColumn) {
 
 void Backend::extendTo(int row, int column) {
     place(row, column, true);
+}
+
+void Backend::selectSpan(int anchorRow, int anchorColumn, int row, int column) {
+    if (row == m_currentRow && column == m_currentColumn && anchorRow == m_anchorRow && anchorColumn == m_anchorColumn)
+        return;
+    m_anchorRow = anchorRow;
+    m_anchorColumn = anchorColumn;
+    m_currentRow = row;
+    m_currentColumn = column;
+    if (m_notice != Notice::None)
+        setNotice(Notice::None);
+    touchCurrent();
+}
+
+void Backend::selectRow(int row) {
+    if (row < 0 || row >= m_rows)
+        return;
+    selectSpan(row, 0, row, m_columns - 1);
+}
+
+void Backend::selectColumn(int column) {
+    if (column < 0 || column >= m_columns)
+        return;
+    selectSpan(0, column, m_rows - 1, column);
+}
+
+void Backend::selectAll() {
+    selectSpan(0, 0, m_rows - 1, m_columns - 1);
 }
 
 Backend::Box Backend::selection() const {
@@ -316,7 +402,13 @@ void Backend::copy() {
             text += rawAt(row, column);
         }
     }
-    QGuiApplication::clipboard()->setText(text);
+    // The origin is how paste shifts relative references. Text from another app
+    // has no origin, so those formulas stay as copied.
+    auto *data = new QMimeData;
+    data->setText(text);
+    data->setData(QStringLiteral("application/x-omasheet-origin"),
+                  QByteArray::number(box.top) + ',' + QByteArray::number(box.left));
+    QGuiApplication::clipboard()->setMimeData(data);
 }
 
 void Backend::fillDown() {
@@ -353,14 +445,30 @@ void Backend::cut() {
 }
 
 void Backend::paste() {
-    const QString text = QGuiApplication::clipboard() ? QGuiApplication::clipboard()->text() : QString();
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return;
+    const QString text = clipboard->text();
     if (text.isEmpty())
         return;
-    const QString normalized = text.contains('\t') || text.contains('\n') ? text : QString();
-    if (normalized.isEmpty()) {
-        setCell(m_currentRow, m_currentColumn, text);
-        return;
+    int originRow = -1;
+    int originColumn = -1;
+    if (const QMimeData *mime = clipboard->mimeData()) {
+        const QByteArray origin = mime->data(QStringLiteral("application/x-omasheet-origin"));
+        const int comma = origin.indexOf(',');
+        if (comma > 0 && mime->text() == text) {
+            bool rowOk = false;
+            bool columnOk = false;
+            const int row = origin.left(comma).toInt(&rowOk);
+            const int column = origin.mid(comma + 1).toInt(&columnOk);
+            if (rowOk && columnOk) {
+                originRow = row;
+                originColumn = column;
+            }
+        }
     }
+    const int dRow = originRow < 0 ? 0 : m_currentRow - originRow;
+    const int dColumn = originColumn < 0 ? 0 : m_currentColumn - originColumn;
     QVector<Change> changes;
     const QStringList lines = text.split('\n');
     for (int r = 0; r < lines.size(); ++r) {
@@ -375,10 +483,11 @@ void Backend::paste() {
             const int column = m_currentColumn + c;
             if (row >= kMaxRows || column >= kMaxColumns)
                 continue;
+            const QString adjusted = originRow < 0 ? fields.at(c) : shiftReferences(fields.at(c), dRow, dColumn);
             const QString before = rawAt(row, column);
-            if (before == fields.at(c))
+            if (before == adjusted)
                 continue;
-            changes.append({row, column, before, fields.at(c)});
+            changes.append({row, column, before, adjusted});
         }
     }
     if (changes.isEmpty())
@@ -418,7 +527,7 @@ void Backend::newSheet() {
 }
 
 bool Backend::save() {
-    if (m_path.isEmpty())
+    if (!ownsFile())
         return false;
     return saveTo(m_path);
 }
@@ -426,14 +535,17 @@ bool Backend::save() {
 bool Backend::saveTo(const QString &path) {
     if (path.isEmpty())
         return false;
-    const bool csv = path.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive);
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool csv = suffix == QLatin1String("csv");
+    const bool xlsx = suffix == QLatin1String("xlsx") || suffix == QLatin1String("xlsm");
     QString error;
-    const QByteArray bytes = csv ? csvText(false).toUtf8() : toJson();
+    const QByteArray bytes = csv ? csvText(false).toUtf8() : xlsx ? writeXlsx(m_book) : toJson();
     if (!writeBytes(path, bytes, &error)) {
         setNotice(Notice::Failed, tr("Could not save %1: %2").arg(QFileInfo(path).fileName(), error));
         return false;
     }
     m_path = path;
+    m_ownsFile = true;
     m_savedBook = m_book;
     refreshDirty();
     setNotice(Notice::Saved, QFileInfo(path).fileName());
@@ -458,17 +570,22 @@ bool Backend::openPath(const QString &path) {
     }
     QString error;
     const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == QLatin1String("xls") || suffix == QLatin1String("xlsb")) {
+        setNotice(Notice::Failed, tr("Omasheet opens .xlsx, not %1").arg(QStringLiteral(".") + suffix));
+        return false;
+    }
+    const bool hasReader = suffix != QLatin1String("omasheet") && suffix != QLatin1String("csv")
+                           && workbookReaderRegistered(suffix);
     Workbook imported;
     WorkbookError importedError = WorkbookError::None;
-    const bool registered = suffix != QLatin1String("omasheet") && suffix != QLatin1String("csv")
-                            && readRegisteredWorkbook(suffix, path, bytes, &imported, &importedError);
-    const bool csv = !registered && (suffix == QLatin1String("csv")
-                                     || (!bytes.trimmed().startsWith('{') && suffix != QLatin1String("omasheet")));
+    const bool registered = hasReader && readRegisteredWorkbook(suffix, path, bytes, &imported, &importedError);
+    const bool csv = !hasReader && (suffix == QLatin1String("csv")
+                                    || (!bytes.trimmed().startsWith('{') && suffix != QLatin1String("omasheet")));
     beginResetModel();
     resetSheet();
     bool ok = false;
-    if (registered) {
-        if (importedError == WorkbookError::None && !imported.sheets.isEmpty()) {
+    if (hasReader) {
+        if (registered && importedError == WorkbookError::None && !imported.sheets.isEmpty()) {
             m_book = imported;
             ok = true;
         } else {
@@ -485,6 +602,10 @@ bool Backend::openPath(const QString &path) {
         return false;
     }
     m_path = path;
+    // Excel is an import. Saving in place would drop charts and macros, so the
+    // next save asks for an Omasheet file and leaves the original alone.
+    m_ownsFile = suffix != QLatin1String("xlsx") && suffix != QLatin1String("xlsm");
+    m_openNotes = m_ownsFile ? QStringList() : takeImportNotes(&m_book);
     if (m_book.versionRead == 1 && !m_book.sheets.isEmpty())
         m_book.sheets[0].name = QFileInfo(path).completeBaseName();
     m_savedBook = m_book;
@@ -831,6 +952,8 @@ void Backend::setNotice(Notice notice, const QString &arg, const QString &detail
     m_notice = notice;
     m_noticeArg = arg;
     m_noticeDetail = detail;
+    if (notice != Notice::Opened)
+        m_openNotes.clear();
     emit statusChanged();
 }
 
@@ -915,6 +1038,8 @@ void Backend::resetSheet() {
     sheet.name = tr("Sheet %1").arg(1);
     m_book.sheets.append(sheet);
     m_book.active = 0;
+    m_ownsFile = true;
+    m_openNotes.clear();
     m_cache.clear();
     m_undo.clear();
     m_redo.clear();

@@ -1,4 +1,6 @@
+#include <QBuffer>
 #include <QClipboard>
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -21,12 +23,25 @@
 #include "functions.h"
 #include "theme.h"
 #include "translator.h"
+#include "xlsx.h"
+
+#include <QtCore/private/qzipwriter_p.h>
 
 namespace {
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+QByteArray zipOf(const QList<QPair<QString, QByteArray>> &files) {
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    QZipWriter zip(&buffer);
+    for (const auto &file : files)
+        zip.addFile(file.first, file.second);
+    zip.close();
+    return buffer.data();
 }
 
 int lines(const QString &path) {
@@ -385,7 +400,7 @@ private slots:
         QCOMPARE(loaded.cellExtra(0, 0, "comment"), "note");
         QCOMPARE(loaded.columnWidth(0), 180);
         QCOMPARE(loaded.freezeRows(), 1);
-        QCOMPARE(loaded.cellDisplay(0, 0), QLocale().toString(2));
+        QCOMPARE(loaded.cellDisplay(0, 0), QLocale().toCurrencyString(2.0));
 
         registerSheetFunction(QStringLiteral("DOUBLE"), [](const FunctionCall &call) {
             if (call.argc != 1 || call.isRange(0))
@@ -416,6 +431,170 @@ private slots:
         sheet.undo();
         QCOMPARE(sheet.cellRaw(0, 0), "");
         QCOMPARE(sheet.cellRaw(1, 1), "");
+    }
+
+    void pasteAdjustsFormulasCopiedHere() {
+        QLocale::setDefault(QLocale::C);
+        Backend sheet;
+        sheet.setCell(0, 0, "=B1+1");
+        sheet.setCell(0, 1, "4");
+        sheet.setCurrent(0, 0);
+        sheet.copy();
+        sheet.setCurrent(2, 1);
+        sheet.paste();
+        QCOMPARE(sheet.cellRaw(2, 1), "=C3+1");
+        QCOMPARE(sheet.cellDisplay(2, 1), "1");
+
+        sheet.setCell(3, 0, "=$B$1");
+        sheet.setCurrent(3, 0);
+        sheet.copy();
+        sheet.setCurrent(4, 0);
+        sheet.paste();
+        QCOMPARE(sheet.cellRaw(4, 0), "=$B$1");
+
+        sheet.setCell(0, 2, "=\"A1\"");
+        sheet.setCurrent(0, 2);
+        sheet.copy();
+        sheet.setCurrent(1, 2);
+        sheet.paste();
+        QCOMPARE(sheet.cellRaw(1, 2), "=\"A1\"");
+
+        QGuiApplication::clipboard()->setText("=A1");
+        sheet.setCurrent(5, 0);
+        sheet.paste();
+        QCOMPARE(sheet.cellRaw(5, 0), "=A1");
+    }
+
+    void selectionSumsAndSelects() {
+        QLocale::setDefault(QLocale::C);
+        Backend sheet;
+        sheet.setCell(0, 0, "1");
+        sheet.setCell(0, 1, "2");
+        sheet.setCell(1, 0, "no");
+        sheet.setCurrent(0, 0);
+        sheet.extend(1, 1);
+        QCOMPARE(sheet.status(), "Sum 3 · 4 cells");
+
+        sheet.selectRow(0);
+        QCOMPARE(sheet.anchorRow(), 0);
+        QCOMPARE(sheet.currentRow(), 0);
+        QCOMPARE(sheet.anchorColumn(), 0);
+        QCOMPARE(sheet.currentColumn(), sheet.columnCount() - 1);
+
+        sheet.selectColumn(1);
+        QCOMPARE(sheet.anchorColumn(), 1);
+        QCOMPARE(sheet.currentColumn(), 1);
+        QCOMPARE(sheet.currentRow(), sheet.rowCount() - 1);
+
+        sheet.selectAll();
+        QCOMPARE(sheet.anchorRow(), 0);
+        QCOMPARE(sheet.anchorColumn(), 0);
+        QCOMPARE(sheet.currentRow(), sheet.rowCount() - 1);
+        QCOMPARE(sheet.currentColumn(), sheet.columnCount() - 1);
+    }
+
+    void excelOpensAsACopyAndRoundTripsWhatWeKeep() {
+        QLocale::setDefault(QLocale::C);
+        QTemporaryDir dir;
+        Backend sheet;
+        sheet.setCell(0, 0, "Hello");
+        sheet.setCell(0, 1, "=A1&\"!\"");
+        sheet.setCell(1, 0, "0.5");
+        sheet.setCellFormat(1, 0, "percent");
+        sheet.setCell(1, 1, "10");
+        sheet.setCellFormat(1, 1, "currency");
+        sheet.setCell(2, 0, "1");
+        sheet.setCellFormat(2, 0, "date");
+        sheet.setColumnWidth(0, 180);
+        sheet.addSheet();
+        sheet.setCell(0, 0, "Second");
+        sheet.setActiveSheet(0);
+        const QString path = dir.filePath("book.xlsx");
+        QVERIFY(sheet.saveTo(path));
+        QFile written(path);
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        const QByteArray original = written.readAll();
+        written.close();
+
+        Backend loaded;
+        QVERIFY(loaded.openPath(path));
+        QCOMPARE(loaded.path(), path);
+        QVERIFY(!loaded.ownsFile());
+        QVERIFY(!loaded.save());
+        QVERIFY(loaded.suggestedSaveUrl().toLocalFile().endsWith("book.omasheet"));
+        QVERIFY(loaded.status().contains("unchanged"));
+        QCOMPARE(loaded.sheetNames().size(), 2);
+        QCOMPARE(loaded.activeSheet(), 0);
+        QCOMPARE(loaded.cellRaw(0, 0), "Hello");
+        QCOMPARE(loaded.cellRaw(0, 1), "=A1&\"!\"");
+        QCOMPARE(loaded.cellDisplay(0, 1), "Hello!");
+        QCOMPARE(loaded.cellFormat(1, 0), "percent");
+        QCOMPARE(loaded.cellDisplay(1, 0), "50%");
+        QCOMPARE(loaded.cellFormat(1, 1), "currency");
+        QCOMPARE(loaded.cellDisplay(1, 1), QLocale().toCurrencyString(10.0));
+        QCOMPARE(loaded.cellFormat(2, 0), "date");
+        QCOMPARE(loaded.cellDisplay(2, 0), QLocale().toString(QDate(1900, 1, 1), QLocale::ShortFormat));
+        QCOMPARE(loaded.columnWidth(0), 180);
+        loaded.setActiveSheet(1);
+        QCOMPARE(loaded.cellRaw(0, 0), "Second");
+
+        QFile again(path);
+        QVERIFY(again.open(QIODevice::ReadOnly));
+        QCOMPARE(again.readAll(), original);
+
+        const QString copy = dir.filePath("copy.xlsx");
+        QVERIFY(loaded.saveTo(copy));
+        QVERIFY(loaded.ownsFile());
+        Backend reread;
+        QVERIFY(reread.openPath(copy));
+        reread.setActiveSheet(1);
+        QCOMPARE(reread.cellRaw(0, 0), "Second");
+
+        const QString old = dir.filePath("legacy.xls");
+        QVERIFY(write(old, "not a workbook"));
+        Backend refused;
+        QVERIFY(!refused.openPath(old));
+        QVERIFY(refused.status().contains(".xls"));
+    }
+
+    void excelKeepsSharedStringsAndSaysWhatItSkipped() {
+        const QByteArray bytes = zipOf({
+            {QStringLiteral("xl/workbook.xml"),
+             QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                               "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+                               "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+                               "<sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")},
+            {QStringLiteral("xl/_rels/workbook.xml.rels"),
+             QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                               "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                               "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" "
+                               "Target=\"worksheets/sheet1.xml\"/></Relationships>")},
+            {QStringLiteral("xl/sharedStrings.xml"),
+             QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                               "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                               "<si><t>Hello</t></si></sst>")},
+            {QStringLiteral("xl/worksheets/sheet1.xml"),
+             QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                               "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                               "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\"><f>Sheet2!A1</f></c></row>"
+                               "<row r=\"201\"><c r=\"A201\"><v>9</v></c></row></sheetData>"
+                               "<mergeCells><mergeCell ref=\"A1:B1\"/></mergeCells></worksheet>")},
+            {QStringLiteral("xl/charts/chart1.xml"), QByteArrayLiteral("<chart/>")},
+            {QStringLiteral("xl/vbaProject.bin"), QByteArrayLiteral("vba")},
+        });
+        Workbook book;
+        WorkbookError error = WorkbookError::None;
+        QVERIFY(readXlsx(bytes, &book, &error));
+        QCOMPARE(error, WorkbookError::None);
+        QCOMPARE(book.sheets.at(0).cells.value(cellKey(0, 0)).raw, "Hello");
+        QVERIFY(book.sheets.at(0).cells.value(cellKey(0, 1)).raw.contains("Sheet2!A1"));
+        QVERIFY(!book.sheets.at(0).cells.contains(cellKey(200, 0)));
+        const QStringList notes = takeImportNotes(&book);
+        QVERIFY(notes.contains("charts"));
+        QVERIFY(notes.contains("macros"));
+        QVERIFY(notes.contains("merged"));
+        QVERIFY(notes.contains("crosssheet"));
+        QVERIFY(notes.contains("truncated"));
     }
 
     void themeFallsBack() {
@@ -686,7 +865,22 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
         auto *status = item(window->contentItem(), "status");
         QVERIFY(status);
-        QCOMPARE(status->property("text").toString(), "2 cells");
+        QCOMPARE(status->property("text").toString(), "Sum 5 · 2 cells");
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(backend.anchorRow(), 0);
+        QCOMPARE(backend.currentRow(), backend.rowCount() - 1);
+        // Ctrl+A scrolls the current cell into view, which hides row 1. Go back
+        // before clicking its header.
+        QTest::keyClick(window, Qt::Key_Home, Qt::ControlModifier);
+        QCOMPARE(backend.currentRow(), 0);
+        auto *rowHead = item(window->contentItem(), "rowHead0");
+        QVERIFY(rowHead);
+        QTRY_VERIFY(rowHead->mapToScene(QPointF(1, 1)).y() > 0);
+        const QPoint head = rowHead->mapToScene(QPointF(rowHead->width() / 2, rowHead->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, head);
+        QCOMPARE(backend.currentRow(), 0);
+        QCOMPARE(backend.anchorColumn(), 0);
+        QCOMPARE(backend.currentColumn(), backend.columnCount() - 1);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
