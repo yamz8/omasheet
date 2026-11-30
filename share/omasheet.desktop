@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Omasheet
+Name[da]=Omasheet
+Comment=Edit a spreadsheet from the keyboard
+Comment[da]=Rediger et regneark fra tastaturet
+Exec=omasheet %f
+Icon=omasheet
+Terminal=false
+Categories=Office;
+StartupWMClass=omasheet
+MimeType=application/x-omasheet;

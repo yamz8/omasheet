@@ -1,0 +1,900 @@
+#include "formula.h"
+
+#include <QLocale>
+#include <QRegularExpression>
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+constexpr qint64 kMaxRangeCells = 100000;
+
+SheetValue numberOrError(double n) {
+    if (!std::isfinite(n))
+        return SheetValue::error(QStringLiteral("#NUM!"));
+    return SheetValue::fromNumber(n);
+}
+
+QString formatNumber(double n, const QLocale &locale) {
+    if (!std::isfinite(n))
+        return QStringLiteral("#NUM!");
+    const double rounded = std::round(n);
+    if (std::fabs(n) < 1e15 && std::fabs(n - rounded) < 1e-9)
+        return locale.toString(static_cast<qlonglong>(rounded));
+    // 'g' hides the binary dust on values like 1.2 * 4, then the locale's
+    // decimal mark is what the reader expects.
+    return locale.toString(n, 'g', 12);
+}
+
+enum class Kind { Number, Text, Boolean, Error, Ref, Range, Call, Unary, Binary, Percent };
+
+struct Expr {
+    Kind kind = Kind::Error;
+    double number = 0;
+    bool boolean = false;
+    QString text;
+    int row = -1;
+    int column = -1;
+    int row2 = -1;
+    int column2 = -1;
+    QVector<Expr> args;
+};
+
+Expr errExpr(const QString &code) {
+    Expr e;
+    e.kind = Kind::Error;
+    e.text = code;
+    return e;
+}
+
+class Parser {
+public:
+    explicit Parser(const QString &source) : s(source) {}
+
+    Expr parse() {
+        Expr e = expression();
+        if (!fail.isEmpty())
+            return errExpr(fail);
+        skip();
+        if (i < s.size())
+            return errExpr(QStringLiteral("#VALUE!"));
+        return e;
+    }
+
+private:
+    QString s;
+    int i = 0;
+    QString fail;
+
+    void skip() {
+        while (i < s.size() && s.at(i).isSpace())
+            ++i;
+    }
+
+    QChar peek() {
+        skip();
+        return i < s.size() ? s.at(i) : QChar();
+    }
+
+    bool eat(QChar c) {
+        skip();
+        if (i < s.size() && s.at(i) == c) {
+            ++i;
+            return true;
+        }
+        return false;
+    }
+
+    bool eatOp(const QString &op) {
+        skip();
+        if (s.mid(i, op.size()).compare(op, Qt::CaseInsensitive) != 0)
+            return false;
+        i += op.size();
+        return true;
+    }
+
+    Expr expression() { return comparison(); }
+
+    Expr comparison() {
+        Expr left = concat();
+        if (!fail.isEmpty())
+            return left;
+        for (;;) {
+            QString op;
+            if (eatOp(QStringLiteral("<>")))
+                op = QStringLiteral("<>");
+            else if (eatOp(QStringLiteral("<=")))
+                op = QStringLiteral("<=");
+            else if (eatOp(QStringLiteral(">=")))
+                op = QStringLiteral(">=");
+            else if (eatOp(QStringLiteral("=")))
+                op = QStringLiteral("=");
+            else if (eatOp(QStringLiteral("<")))
+                op = QStringLiteral("<");
+            else if (eatOp(QStringLiteral(">")))
+                op = QStringLiteral(">");
+            else
+                break;
+            Expr right = concat();
+            left = binary(op, left, right);
+            if (!fail.isEmpty())
+                return left;
+        }
+        return left;
+    }
+
+    Expr concat() {
+        Expr left = sum();
+        if (!fail.isEmpty())
+            return left;
+        while (eat('&')) {
+            left = binary(QStringLiteral("&"), left, sum());
+            if (!fail.isEmpty())
+                return left;
+        }
+        return left;
+    }
+
+    Expr sum() {
+        Expr left = product();
+        if (!fail.isEmpty())
+            return left;
+        for (;;) {
+            QString op;
+            if (eat('+'))
+                op = QStringLiteral("+");
+            else if (eat('-'))
+                op = QStringLiteral("-");
+            else
+                break;
+            left = binary(op, left, product());
+            if (!fail.isEmpty())
+                return left;
+        }
+        return left;
+    }
+
+    Expr product() {
+        Expr left = power();
+        if (!fail.isEmpty())
+            return left;
+        for (;;) {
+            QString op;
+            if (eat('*'))
+                op = QStringLiteral("*");
+            else if (eat('/'))
+                op = QStringLiteral("/");
+            else
+                break;
+            left = binary(op, left, power());
+            if (!fail.isEmpty())
+                return left;
+        }
+        return left;
+    }
+
+    // Right-associative, so 2^3^2 is 512, and 2^-3 is a power of a negative.
+    Expr power() {
+        Expr left = unary();
+        if (!fail.isEmpty() || !eat('^'))
+            return left;
+        return binary(QStringLiteral("^"), left, power());
+    }
+
+    Expr unary() {
+        if (eat('+'))
+            return unaryExpr(QStringLiteral("+"), unary());
+        if (eat('-'))
+            return unaryExpr(QStringLiteral("-"), unary());
+        return postfix();
+    }
+
+    Expr postfix() {
+        Expr e = primary();
+        if (!fail.isEmpty())
+            return e;
+        while (eat('%')) {
+            Expr p;
+            p.kind = Kind::Percent;
+            p.args = {e};
+            e = p;
+        }
+        return e;
+    }
+
+    Expr primary() {
+        if (!fail.isEmpty())
+            return errExpr(fail);
+        const QChar c = peek();
+        if (c == '(') {
+            eat('(');
+            Expr e = expression();
+            if (!eat(')'))
+                return broken(QStringLiteral("#VALUE!"));
+            return e;
+        }
+        if (c == '"')
+            return parseString();
+        if (c.isDigit() || c == '.') {
+            double n = 0;
+            if (!parseNumber(&n))
+                return broken(QStringLiteral("#VALUE!"));
+            Expr e;
+            e.kind = Kind::Number;
+            e.number = n;
+            return e;
+        }
+        if (c.isLetter() || c == '$')
+            return parseName();
+        return broken(QStringLiteral("#VALUE!"));
+    }
+
+    Expr parseString() {
+        eat('"');
+        QString text;
+        while (i < s.size()) {
+            const QChar c = s.at(i++);
+            if (c == '"') {
+                if (i < s.size() && s.at(i) == '"') {
+                    text += '"';
+                    ++i;
+                    continue;
+                }
+                Expr e;
+                e.kind = Kind::Text;
+                e.text = text;
+                return e;
+            }
+            text += c;
+        }
+        return broken(QStringLiteral("#VALUE!"));
+    }
+
+    bool parseNumber(double *out) {
+        skip();
+        const int start = i;
+        while (i < s.size() && s.at(i).isDigit())
+            ++i;
+        if (i < s.size() && s.at(i) == '.') {
+            ++i;
+            const int afterDot = i;
+            while (i < s.size() && s.at(i).isDigit())
+                ++i;
+            if (i == afterDot && i - 1 == start)
+                i = start;
+        }
+        if (i > start && i < s.size() && (s.at(i) == 'e' || s.at(i) == 'E')) {
+            const int mark = i++;
+            if (i < s.size() && (s.at(i) == '+' || s.at(i) == '-'))
+                ++i;
+            const int digits = i;
+            while (i < s.size() && s.at(i).isDigit())
+                ++i;
+            if (i == digits)
+                i = mark;
+        }
+        if (i == start)
+            return false;
+        bool ok = false;
+        *out = s.mid(start, i - start).toDouble(&ok);
+        if (!ok) {
+            i = start;
+            return false;
+        }
+        return true;
+    }
+
+    // A cell reference, or letters that might be TRUE, FALSE, or a function.
+    // SUM1 is a cell; SUM( is a call. The "(" is what decides.
+    Expr parseName() {
+        const int start = i;
+        int row = 0;
+        int column = 0;
+        if (parseRef(&row, &column)) {
+            Expr e;
+            e.kind = Kind::Ref;
+            e.row = row;
+            e.column = column;
+            return e;
+        }
+        i = start;
+        skip();
+        if (i < s.size() && s.at(i) == '$')
+            return broken(QStringLiteral("#NAME?"));
+        const int from = i;
+        while (i < s.size() && s.at(i).isLetter())
+            ++i;
+        if (i == from)
+            return broken(QStringLiteral("#NAME?"));
+        const QString name = s.mid(from, i - from).toUpper();
+        if (eat('('))
+            return parseCall(name);
+        if (name == QLatin1String("TRUE") || name == QLatin1String("FALSE")) {
+            Expr e;
+            e.kind = Kind::Boolean;
+            e.boolean = name == QLatin1String("TRUE");
+            return e;
+        }
+        return broken(QStringLiteral("#NAME?"));
+    }
+
+    bool parseRef(int *row, int *column) {
+        skip();
+        const int start = i;
+        auto take = [&](bool letters) {
+            if (i < s.size() && s.at(i) == '$')
+                ++i;
+            const int at = i;
+            while (i < s.size() && (letters ? s.at(i).isLetter() : s.at(i).isDigit()))
+                ++i;
+            return s.mid(at, i - at);
+        };
+        const QString letters = take(true);
+        const QString digits = take(false);
+        if (letters.isEmpty() || digits.isEmpty()) {
+            i = start;
+            return false;
+        }
+        int c = 0;
+        for (const QChar ch : letters) {
+            c = c * 26 + (ch.toUpper().unicode() - u'A' + 1);
+            if (c > 100000) {
+                i = start;
+                return false;
+            }
+        }
+        bool ok = false;
+        const int r = digits.toInt(&ok);
+        if (!ok || r < 1 || c < 1) {
+            i = start;
+            return false;
+        }
+        *row = r - 1;
+        *column = c - 1;
+        return true;
+    }
+
+    Expr parseCall(const QString &name) {
+        Expr e;
+        e.kind = Kind::Call;
+        e.text = name;
+        if (eat(')'))
+            return e;
+        do {
+            e.args.append(parseArg());
+            if (!fail.isEmpty())
+                return errExpr(fail);
+        } while (eat(',') || eat(';'));
+        if (!eat(')'))
+            return broken(QStringLiteral("#VALUE!"));
+        return e;
+    }
+
+    // A range is only an argument. Anywhere else, A1:B2 is not a value.
+    Expr parseArg() {
+        const int start = i;
+        int row = 0;
+        int column = 0;
+        if (parseRef(&row, &column) && eat(':')) {
+            int row2 = 0;
+            int column2 = 0;
+            if (!parseRef(&row2, &column2))
+                return broken(QStringLiteral("#REF!"));
+            Expr e;
+            e.kind = Kind::Range;
+            e.row = row;
+            e.column = column;
+            e.row2 = row2;
+            e.column2 = column2;
+            return e;
+        }
+        i = start;
+        return expression();
+    }
+
+    Expr binary(const QString &op, const Expr &left, const Expr &right) {
+        Expr e;
+        e.kind = Kind::Binary;
+        e.text = op;
+        e.args = {left, right};
+        return e;
+    }
+
+    Expr unaryExpr(const QString &op, const Expr &inner) {
+        Expr e;
+        e.kind = Kind::Unary;
+        e.text = op;
+        e.args = {inner};
+        return e;
+    }
+
+    Expr broken(const QString &code) {
+        fail = code;
+        return errExpr(code);
+    }
+};
+
+QString asText(const SheetValue &value, const QLocale &locale) {
+    if (value.type == SheetValue::Empty)
+        return {};
+    if (value.type == SheetValue::Text)
+        return value.text;
+    return value.display(locale);
+}
+
+bool asNumber(const SheetValue &value, double *out) {
+    if (value.type == SheetValue::Number) {
+        *out = value.number;
+        return true;
+    }
+    if (value.type == SheetValue::Boolean) {
+        *out = value.boolean ? 1 : 0;
+        return true;
+    }
+    if (value.type == SheetValue::Empty) {
+        *out = 0;
+        return true;
+    }
+    return false;
+}
+
+bool asBool(const SheetValue &value, bool *out) {
+    if (value.type == SheetValue::Boolean) {
+        *out = value.boolean;
+        return true;
+    }
+    if (value.type == SheetValue::Number) {
+        *out = value.number != 0;
+        return true;
+    }
+    if (value.type == SheetValue::Empty) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+class Evaluator {
+public:
+    Evaluator(const CellLookup &cell, const QLocale &locale) : cell(cell), locale(locale) {}
+
+    SheetValue eval(const Expr &e) {
+        switch (e.kind) {
+        case Kind::Number:
+            return SheetValue::fromNumber(e.number);
+        case Kind::Text:
+            return SheetValue::fromText(e.text);
+        case Kind::Boolean:
+            return SheetValue::booleanValue(e.boolean);
+        case Kind::Error:
+            return SheetValue::error(e.text);
+        case Kind::Ref:
+            return cell(e.row, e.column);
+        case Kind::Range:
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        case Kind::Percent: {
+            const SheetValue inner = eval(e.args.at(0));
+            if (inner.isError())
+                return inner;
+            double n = 0;
+            if (!asNumber(inner, &n))
+                return SheetValue::error(QStringLiteral("#VALUE!"));
+            return numberOrError(n / 100.0);
+        }
+        case Kind::Unary:
+            return evalUnary(e);
+        case Kind::Binary:
+            return evalBinary(e);
+        case Kind::Call:
+            return evalCall(e);
+        }
+        return SheetValue::error(QStringLiteral("#VALUE!"));
+    }
+
+    // Visits every cell of a range, or the one value of an expression.
+    // Returns the first error, or empty when every cell was visited.
+    SheetValue each(const Expr &e, const std::function<void(const SheetValue &)> &fn) {
+        if (e.kind != Kind::Range) {
+            const SheetValue v = eval(e);
+            if (!v.isError())
+                fn(v);
+            return v.isError() ? v : SheetValue::empty();
+        }
+        const int r1 = std::min(e.row, e.row2);
+        const int r2 = std::max(e.row, e.row2);
+        const int c1 = std::min(e.column, e.column2);
+        const int c2 = std::max(e.column, e.column2);
+        const qint64 count = qint64(r2 - r1 + 1) * qint64(c2 - c1 + 1);
+        if (count > kMaxRangeCells)
+            return SheetValue::error(QStringLiteral("#NUM!"));
+        for (int r = r1; r <= r2; ++r) {
+            for (int c = c1; c <= c2; ++c) {
+                const SheetValue v = cell(r, c);
+                if (v.isError())
+                    return v;
+                fn(v);
+            }
+        }
+        return SheetValue::empty();
+    }
+
+private:
+    CellLookup cell;
+    QLocale locale;
+
+    SheetValue evalUnary(const Expr &e) {
+        const SheetValue inner = eval(e.args.at(0));
+        if (inner.isError())
+            return inner;
+        double n = 0;
+        if (!asNumber(inner, &n))
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        return numberOrError(e.text == QLatin1String("-") ? -n : n);
+    }
+
+    SheetValue evalBinary(const Expr &e) {
+        const SheetValue left = eval(e.args.at(0));
+        if (left.isError())
+            return left;
+        const SheetValue right = eval(e.args.at(1));
+        if (right.isError())
+            return right;
+        const QString op = e.text;
+        if (op == QLatin1String("&"))
+            return SheetValue::fromText(asText(left, locale) + asText(right, locale));
+        if (op == QLatin1String("=") || op == QLatin1String("<>") || op == QLatin1String("<")
+            || op == QLatin1String(">") || op == QLatin1String("<=") || op == QLatin1String(">="))
+            return compare(left, right, op);
+
+        double a = 0;
+        double b = 0;
+        if (!asNumber(left, &a) || !asNumber(right, &b))
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        if (op == QLatin1String("+"))
+            return numberOrError(a + b);
+        if (op == QLatin1String("-"))
+            return numberOrError(a - b);
+        if (op == QLatin1String("*"))
+            return numberOrError(a * b);
+        if (op == QLatin1String("/")) {
+            if (b == 0)
+                return SheetValue::error(QStringLiteral("#DIV/0!"));
+            return numberOrError(a / b);
+        }
+        if (op == QLatin1String("^"))
+            return numberOrError(std::pow(a, b));
+        return SheetValue::error(QStringLiteral("#VALUE!"));
+    }
+
+    SheetValue compare(const SheetValue &left, const SheetValue &right, const QString &op) const {
+        double a = 0;
+        double b = 0;
+        const bool numbers = asNumber(left, &a) && asNumber(right, &b);
+        if (!numbers && (op == QLatin1String("<") || op == QLatin1String(">") || op == QLatin1String("<=")
+                         || op == QLatin1String(">=")))
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        int cmp = 0;
+        if (numbers) {
+            cmp = a < b ? -1 : a > b ? 1 : 0;
+        } else if ((left.type == SheetValue::Text || left.type == SheetValue::Empty)
+                   && (right.type == SheetValue::Text || right.type == SheetValue::Empty)) {
+            cmp = QString::compare(asText(left, locale), asText(right, locale), Qt::CaseInsensitive);
+        } else if (op == QLatin1String("=")) {
+            return SheetValue::booleanValue(false);
+        } else if (op == QLatin1String("<>")) {
+            return SheetValue::booleanValue(true);
+        } else {
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        }
+        const bool yes = op == QLatin1String("=")    ? cmp == 0
+                         : op == QLatin1String("<>") ? cmp != 0
+                         : op == QLatin1String("<")  ? cmp < 0
+                         : op == QLatin1String(">")  ? cmp > 0
+                         : op == QLatin1String("<=") ? cmp <= 0
+                                                     : cmp >= 0;
+        return SheetValue::booleanValue(yes);
+    }
+
+    SheetValue evalCall(const Expr &e) {
+        const QString name = e.text;
+        if (name == QLatin1String("IF"))
+            return evalIf(e);
+        if (name == QLatin1String("AND") || name == QLatin1String("OR"))
+            return evalAndOr(e, name == QLatin1String("AND"));
+        if (name == QLatin1String("NOT"))
+            return evalNot(e);
+        if (name == QLatin1String("SUM") || name == QLatin1String("AVERAGE") || name == QLatin1String("AVG")
+            || name == QLatin1String("MIN") || name == QLatin1String("MAX") || name == QLatin1String("COUNT")
+            || name == QLatin1String("COUNTA"))
+            return evalAggregate(e, name);
+        if (name == QLatin1String("ROUND") || name == QLatin1String("ABS") || name == QLatin1String("INT"))
+            return evalNumeric(e, name);
+        return SheetValue::error(QStringLiteral("#NAME?"));
+    }
+
+    // Only the taken branch is evaluated, so IF(TRUE, 1, 1/0) is 1.
+    SheetValue evalIf(const Expr &e) {
+        if (e.args.size() < 2 || e.args.size() > 3 || e.args.at(0).kind == Kind::Range)
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        const SheetValue cond = eval(e.args.at(0));
+        if (cond.isError())
+            return cond;
+        bool yes = false;
+        if (!asBool(cond, &yes))
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        if (yes)
+            return e.args.at(1).kind == Kind::Range ? SheetValue::error(QStringLiteral("#VALUE!"))
+                                                    : eval(e.args.at(1));
+        if (e.args.size() == 2)
+            return SheetValue::booleanValue(false);
+        return e.args.at(2).kind == Kind::Range ? SheetValue::error(QStringLiteral("#VALUE!")) : eval(e.args.at(2));
+    }
+
+    SheetValue evalNot(const Expr &e) {
+        if (e.args.size() != 1 || e.args.at(0).kind == Kind::Range)
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        const SheetValue v = eval(e.args.at(0));
+        if (v.isError())
+            return v;
+        bool yes = false;
+        if (!asBool(v, &yes))
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        return SheetValue::booleanValue(!yes);
+    }
+
+    SheetValue evalAndOr(const Expr &e, bool andAll) {
+        if (e.args.isEmpty())
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        bool any = false;
+        bool all = true;
+        for (const Expr &arg : e.args) {
+            const SheetValue problem = each(arg, [&](const SheetValue &v) {
+                if (v.type == SheetValue::Empty)
+                    return;
+                bool yes = false;
+                if (!asBool(v, &yes) && v.type != SheetValue::Text)
+                    return;
+                if (v.type == SheetValue::Text)
+                    return;
+                any = any || yes;
+                all = all && yes;
+            });
+            if (problem.isError())
+                return problem;
+            // Text in a direct argument is an error; text in a range is skipped
+            // above by treating it as neither true nor false. A direct text
+            // argument still has to fail.
+            if (arg.kind != Kind::Range) {
+                const SheetValue v = eval(arg);
+                if (v.type == SheetValue::Text)
+                    return SheetValue::error(QStringLiteral("#VALUE!"));
+            }
+        }
+        return SheetValue::booleanValue(andAll ? all : any);
+    }
+
+    SheetValue evalAggregate(const Expr &e, const QString &name) {
+        if (e.args.isEmpty())
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        double sum = 0;
+        double extreme = 0;
+        int numbers = 0;
+        int nonEmpty = 0;
+        bool extremeSet = false;
+        for (const Expr &arg : e.args) {
+            const bool range = arg.kind == Kind::Range;
+            const SheetValue problem = each(arg, [&](const SheetValue &v) {
+                if (v.type != SheetValue::Empty)
+                    ++nonEmpty;
+                if (v.type == SheetValue::Number) {
+                    sum += v.number;
+                    ++numbers;
+                    if (!extremeSet || (name == QLatin1String("MIN") ? v.number < extreme : v.number > extreme))
+                        extreme = v.number;
+                    extremeSet = true;
+                } else if (!range && v.type == SheetValue::Boolean && name != QLatin1String("COUNT")
+                           && name != QLatin1String("COUNTA")) {
+                    const double n = v.boolean ? 1 : 0;
+                    sum += n;
+                    ++numbers;
+                    if (!extremeSet || (name == QLatin1String("MIN") ? n < extreme : n > extreme))
+                        extreme = n;
+                    extremeSet = true;
+                } else if (!range && v.type == SheetValue::Text && name != QLatin1String("COUNT")
+                           && name != QLatin1String("COUNTA")) {
+                    numbers = -1;
+                }
+            });
+            if (problem.isError())
+                return problem;
+            if (numbers < 0)
+                return SheetValue::error(QStringLiteral("#VALUE!"));
+        }
+        if (name == QLatin1String("COUNT"))
+            return SheetValue::fromNumber(numbers);
+        if (name == QLatin1String("COUNTA"))
+            return SheetValue::fromNumber(nonEmpty);
+        if (name == QLatin1String("MIN") || name == QLatin1String("MAX"))
+            return SheetValue::fromNumber(extremeSet ? extreme : 0);
+        if (numbers == 0)
+            return SheetValue::error(QStringLiteral("#DIV/0!"));
+        if (name == QLatin1String("AVERAGE") || name == QLatin1String("AVG"))
+            return numberOrError(sum / numbers);
+        return numberOrError(sum);
+    }
+
+    SheetValue evalNumeric(const Expr &e, const QString &name) {
+        const int want = name == QLatin1String("ROUND") ? 1 : 1;
+        if (e.args.size() < want || e.args.size() > (name == QLatin1String("ROUND") ? 2 : 1))
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        if (e.args.at(0).kind == Kind::Range)
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        const SheetValue v = eval(e.args.at(0));
+        if (v.isError())
+            return v;
+        double n = 0;
+        if (!asNumber(v, &n))
+            return SheetValue::error(QStringLiteral("#VALUE!"));
+        if (name == QLatin1String("ABS"))
+            return numberOrError(std::fabs(n));
+        if (name == QLatin1String("INT"))
+            return numberOrError(std::floor(n));
+        int digits = 0;
+        if (e.args.size() == 2) {
+            if (e.args.at(1).kind == Kind::Range)
+                return SheetValue::error(QStringLiteral("#VALUE!"));
+            const SheetValue d = eval(e.args.at(1));
+            if (d.isError())
+                return d;
+            double dv = 0;
+            if (!asNumber(d, &dv))
+                return SheetValue::error(QStringLiteral("#VALUE!"));
+            digits = static_cast<int>(std::trunc(dv));
+        }
+        digits = std::clamp(digits, -12, 12);
+        const double factor = std::pow(10.0, digits);
+        return numberOrError(std::round(n * factor) / factor);
+    }
+};
+
+bool wholeNumber(const QString &text, const QLocale &locale, double *out) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    bool ok = false;
+    const double n = locale.toDouble(trimmed, &ok);
+    if (!ok)
+        return false;
+    // toDouble stops at the first bad character on some inputs; require the
+    // locale to format it back to the same digits, or accept a plain C number.
+    const QString c = QLocale::c().toString(n, 'g', 12);
+    if (QLocale::c().toDouble(trimmed, &ok) && ok && trimmed == QLocale::c().toString(QLocale::c().toDouble(trimmed), 'g', 12)) {
+        *out = QLocale::c().toDouble(trimmed);
+        return true;
+    }
+    Q_UNUSED(c);
+    // Grouping separators make a round trip noisy. Accept the parse when every
+    // character is a digit, a sign, or the locale's decimal and group marks.
+    const QString decimal = locale.decimalPoint();
+    const QString group = locale.groupSeparator();
+    for (const QChar ch : trimmed) {
+        if (ch.isDigit() || ch == '+' || ch == '-' || ch == 'e' || ch == 'E')
+            continue;
+        if (!decimal.isEmpty() && decimal.contains(ch))
+            continue;
+        if (!group.isEmpty() && group.contains(ch))
+            continue;
+        if (ch == '.' || ch == ',')
+            continue;
+        return false;
+    }
+    *out = n;
+    return true;
+}
+
+} // namespace
+
+SheetValue SheetValue::empty() { return {}; }
+
+SheetValue SheetValue::fromNumber(double n) {
+    SheetValue v;
+    v.type = Number;
+    v.number = n;
+    return v;
+}
+
+SheetValue SheetValue::fromText(const QString &s) {
+    SheetValue v;
+    v.type = Text;
+    v.text = s;
+    return v;
+}
+
+SheetValue SheetValue::booleanValue(bool b) {
+    SheetValue v;
+    v.type = Boolean;
+    v.boolean = b;
+    return v;
+}
+
+SheetValue SheetValue::error(const QString &code) {
+    SheetValue v;
+    v.type = Error;
+    v.text = code;
+    return v;
+}
+
+QString SheetValue::display(const QLocale &locale) const {
+    switch (type) {
+    case Empty:
+        return {};
+    case Number:
+        return formatNumber(number, locale);
+    case Text:
+        return text;
+    case Boolean:
+        return boolean ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+    case Error:
+        return text;
+    }
+    return {};
+}
+
+QString columnName(int column) {
+    QString name;
+    int n = column + 1;
+    while (n > 0) {
+        --n;
+        name.prepend(QChar('A' + n % 26));
+        n /= 26;
+    }
+    return name;
+}
+
+QString addressOf(int row, int column) {
+    return columnName(column) + QString::number(row + 1);
+}
+
+bool parseAddress(const QString &text, int *row, int *column) {
+    static const QRegularExpression address(QStringLiteral("^\\$?([A-Za-z]{1,3})\\$?([1-9][0-9]*)$"));
+    const auto match = address.match(text.trimmed());
+    if (!match.hasMatch())
+        return false;
+    int c = 0;
+    for (const QChar ch : match.captured(1))
+        c = c * 26 + (ch.toUpper().unicode() - u'A' + 1);
+    bool ok = false;
+    const int r = match.captured(2).toInt(&ok);
+    if (!ok || r < 1 || c < 1)
+        return false;
+    *row = r - 1;
+    *column = c - 1;
+    return true;
+}
+
+SheetValue evaluateLiteral(const QString &raw, const QLocale &locale) {
+    if (raw.isEmpty())
+        return SheetValue::empty();
+    if (raw.startsWith('\''))
+        return SheetValue::fromText(raw.mid(1));
+    const QString trimmed = raw.trimmed();
+    if (trimmed.compare(QLatin1String("TRUE"), Qt::CaseInsensitive) == 0)
+        return SheetValue::booleanValue(true);
+    if (trimmed.compare(QLatin1String("FALSE"), Qt::CaseInsensitive) == 0)
+        return SheetValue::booleanValue(false);
+    double n = 0;
+    if (wholeNumber(trimmed, locale, &n) || wholeNumber(trimmed, QLocale::c(), &n))
+        return SheetValue::fromNumber(n);
+    return SheetValue::fromText(raw);
+}
+
+SheetValue evaluateFormula(const QString &formula, const CellLookup &cell, const QLocale &locale) {
+    const QString body = formula.startsWith('=') ? formula.mid(1) : formula;
+    if (body.trimmed().isEmpty())
+        return SheetValue::error(QStringLiteral("#VALUE!"));
+    Parser parser(body);
+    const Expr expr = parser.parse();
+    Evaluator evaluator(cell, locale);
+    return evaluator.eval(expr);
+}

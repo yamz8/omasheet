@@ -1,0 +1,692 @@
+#include "backend.h"
+
+#include <QClipboard>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QStandardPaths>
+
+namespace {
+
+QStringList parseCsvRow(const QString &line, bool *unclosed) {
+    QStringList fields;
+    QString field;
+    bool quoted = false;
+    for (int i = 0; i < line.size(); ++i) {
+        const QChar c = line.at(i);
+        if (quoted) {
+            if (c == '"') {
+                if (i + 1 < line.size() && line.at(i + 1) == '"') {
+                    field += '"';
+                    ++i;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                field += c;
+            }
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == ',') {
+            fields << field;
+            field.clear();
+        } else {
+            field += c;
+        }
+    }
+    fields << field;
+    *unclosed = quoted;
+    return fields;
+}
+
+QList<QStringList> parseCsv(const QString &text) {
+    QList<QStringList> rows;
+    QString line;
+    bool quoted = false;
+    auto flush = [&] {
+        bool unclosed = false;
+        rows << parseCsvRow(line, &unclosed);
+        Q_UNUSED(unclosed);
+        line.clear();
+    };
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (c == '"') {
+            line += c;
+            if (quoted && i + 1 < text.size() && text.at(i + 1) == '"') {
+                line += text.at(++i);
+                continue;
+            }
+            quoted = !quoted;
+        } else if ((c == '\n' || c == '\r') && !quoted) {
+            if (c == '\r' && i + 1 < text.size() && text.at(i + 1) == '\n')
+                ++i;
+            flush();
+        } else {
+            line += c;
+        }
+    }
+    if (!line.isEmpty() || !rows.isEmpty())
+        flush();
+    if (!rows.isEmpty() && rows.last().size() == 1 && rows.last().first().isEmpty() && text.endsWith('\n'))
+        rows.removeLast();
+    return rows;
+}
+
+QString csvField(const QString &value, bool guard) {
+    QString out = value;
+    // A computed text value that starts with one of these is a formula when a
+    // spreadsheet opens the CSV. Saved formulas are not guarded: they must
+    // still be formulas when the CSV is opened again. Numbers keep their sign.
+    if (guard && !out.isEmpty() && QStringLiteral("=+-@").contains(out.at(0)))
+        out.prepend('\'');
+    if (out.contains('"') || out.contains(',') || out.contains('\n') || out.contains('\r')) {
+        out.replace('"', "\"\"");
+        return '"' + out + '"';
+    }
+    return out;
+}
+
+} // namespace
+
+Backend::Backend(QObject *parent) : QAbstractTableModel(parent) {}
+
+int Backend::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : m_rows;
+}
+
+int Backend::columnCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : m_columns;
+}
+
+QVariant Backend::data(const QModelIndex &index, int role) const {
+    if (!index.isValid())
+        return {};
+    const SheetValue value = valueAt(index.row(), index.column());
+    switch (role) {
+    case Qt::DisplayRole:
+        return value.display(QLocale());
+    case RawRole:
+        return rawAt(index.row(), index.column());
+    case NumericRole:
+        return value.type == SheetValue::Number || value.type == SheetValue::Boolean;
+    case FaultRole:
+        return value.isError();
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> Backend::roleNames() const {
+    return {{Qt::DisplayRole, "display"}, {RawRole, "raw"}, {NumericRole, "numeric"}, {FaultRole, "fault"}};
+}
+
+QString Backend::address() const {
+    return addressOf(m_currentRow, m_currentColumn);
+}
+
+QString Backend::rawText() const {
+    return rawAt(m_currentRow, m_currentColumn);
+}
+
+QString Backend::displayText() const {
+    return valueAt(m_currentRow, m_currentColumn).display(QLocale());
+}
+
+QString Backend::documentName() const {
+    return m_path.isEmpty() ? tr("Untitled") : QFileInfo(m_path).fileName();
+}
+
+QString Backend::windowTitle() const {
+    return documentName();
+}
+
+QString Backend::status() const {
+    if (m_editing)
+        return tr("Editing %1").arg(address());
+    const SheetValue value = valueAt(m_currentRow, m_currentColumn);
+    if (value.isError())
+        return tr("Error in %1: %2").arg(address(), value.text);
+    if (m_notice == Notice::Failed)
+        return m_noticeArg;
+    if (m_notice == Notice::Saved)
+        return tr("Saved %1").arg(m_noticeArg);
+    if (m_notice == Notice::Opened)
+        return tr("Opened %1").arg(m_noticeArg);
+    const QString raw = rawText();
+    if (raw.startsWith('=') && !value.display(QLocale()).isEmpty())
+        return tr("%1 is %2").arg(address(), value.display(QLocale()));
+    return tr("Ready");
+}
+
+bool Backend::statusIsError() const {
+    if (m_editing)
+        return false;
+    if (m_notice == Notice::Failed)
+        return true;
+    return valueAt(m_currentRow, m_currentColumn).isError();
+}
+
+QUrl Backend::suggestedSaveUrl() const {
+    if (!m_path.isEmpty())
+        return QUrl::fromLocalFile(m_path);
+    const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString folder = documents.isEmpty() ? QDir::homePath() : documents;
+    return QUrl::fromLocalFile(QDir(folder).filePath(tr("Untitled") + QStringLiteral(".omasheet")));
+}
+
+void Backend::setCurrent(int row, int column) {
+    row = qBound(0, row, kMaxRows - 1);
+    column = qBound(0, column, kMaxColumns - 1);
+    ensureSize(qMax(kMinRows, row + (row >= m_rows - 1 ? 8 : 1)),
+               qMax(kMinColumns, column + (column >= m_columns - 1 ? 4 : 1)));
+    row = qMin(row, m_rows - 1);
+    column = qMin(column, m_columns - 1);
+    if (row == m_currentRow && column == m_currentColumn)
+        return;
+    m_currentRow = row;
+    m_currentColumn = column;
+    if (m_notice != Notice::None)
+        setNotice(Notice::None);
+    touchCurrent();
+}
+
+void Backend::move(int dRow, int dColumn) {
+    setCurrent(m_currentRow + dRow, m_currentColumn + dColumn);
+}
+
+void Backend::setEditing(bool editing) {
+    if (m_editing == editing)
+        return;
+    m_editing = editing;
+    emit editingChanged();
+    emit statusChanged();
+}
+
+void Backend::commit(const QString &text) {
+    setEditing(false);
+    setCell(m_currentRow, m_currentColumn, text);
+}
+
+void Backend::clearCurrent() {
+    setEditing(false);
+    setCell(m_currentRow, m_currentColumn, {});
+}
+
+void Backend::setCell(int row, int column, const QString &text) {
+    if (row < 0 || column < 0 || row >= kMaxRows || column >= kMaxColumns)
+        return;
+    ensureSize(qMax(m_rows, row + 1), qMax(m_columns, column + 1));
+    const QString before = rawAt(row, column);
+    if (before == text)
+        return;
+    push({{row, column, before, text}});
+    writeCell(row, column, text);
+    if (m_notice != Notice::None)
+        setNotice(Notice::None);
+    refreshDirty();
+    emit dataChanged(index(0, 0), index(m_rows - 1, m_columns - 1));
+    touchCurrent();
+    emit historyChanged();
+}
+
+QString Backend::cellRaw(int row, int column) const {
+    return rawAt(row, column);
+}
+
+QString Backend::cellDisplay(int row, int column) const {
+    return valueAt(row, column).display(QLocale());
+}
+
+void Backend::undo() {
+    if (m_undo.isEmpty())
+        return;
+    const Step step = m_undo.takeLast();
+    apply(step.changes, true);
+    m_redo.append(step);
+    emit historyChanged();
+}
+
+void Backend::redo() {
+    if (m_redo.isEmpty())
+        return;
+    const Step step = m_redo.takeLast();
+    apply(step.changes, false);
+    m_undo.append(step);
+    emit historyChanged();
+}
+
+void Backend::copy() {
+    if (auto *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(rawText());
+}
+
+void Backend::cut() {
+    copy();
+    clearCurrent();
+}
+
+void Backend::paste() {
+    const QString text = QGuiApplication::clipboard() ? QGuiApplication::clipboard()->text() : QString();
+    if (text.isEmpty())
+        return;
+    const QString normalized = text.contains('\t') || text.contains('\n') ? text : QString();
+    if (normalized.isEmpty()) {
+        setCell(m_currentRow, m_currentColumn, text);
+        return;
+    }
+    QVector<Change> changes;
+    const QStringList lines = text.split('\n');
+    for (int r = 0; r < lines.size(); ++r) {
+        QString line = lines.at(r);
+        if (r == lines.size() - 1 && line.isEmpty())
+            break;
+        if (line.endsWith('\r'))
+            line.chop(1);
+        const QStringList fields = line.split('\t');
+        for (int c = 0; c < fields.size(); ++c) {
+            const int row = m_currentRow + r;
+            const int column = m_currentColumn + c;
+            if (row >= kMaxRows || column >= kMaxColumns)
+                continue;
+            const QString before = rawAt(row, column);
+            if (before == fields.at(c))
+                continue;
+            changes.append({row, column, before, fields.at(c)});
+        }
+    }
+    if (changes.isEmpty())
+        return;
+    int maxRow = m_rows;
+    int maxColumn = m_columns;
+    for (const Change &change : changes) {
+        maxRow = qMax(maxRow, change.row + 1);
+        maxColumn = qMax(maxColumn, change.column + 1);
+    }
+    ensureSize(maxRow, maxColumn);
+    push(changes);
+    for (const Change &change : changes)
+        writeCell(change.row, change.column, change.after);
+    if (m_notice != Notice::None)
+        setNotice(Notice::None);
+    refreshDirty();
+    emit dataChanged(index(0, 0), index(m_rows - 1, m_columns - 1));
+    touchCurrent();
+    emit historyChanged();
+}
+
+void Backend::newSheet() {
+    beginResetModel();
+    resetSheet();
+    m_saved.clear();
+    m_path.clear();
+    endResetModel();
+    refreshDirty();
+    setNotice(Notice::None);
+    emit fileChanged();
+    emit geometryChanged();
+    emit historyChanged();
+    touchCurrent();
+}
+
+bool Backend::save() {
+    if (m_path.isEmpty())
+        return false;
+    return saveTo(m_path);
+}
+
+bool Backend::saveTo(const QString &path) {
+    if (path.isEmpty())
+        return false;
+    const bool csv = path.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive);
+    QString error;
+    const QByteArray bytes = csv ? csvText(false).toUtf8() : toJson();
+    if (!writeBytes(path, bytes, &error)) {
+        setNotice(Notice::Failed, tr("Could not save %1: %2").arg(QFileInfo(path).fileName(), error));
+        return false;
+    }
+    m_path = path;
+    m_saved = m_cells;
+    refreshDirty();
+    setNotice(Notice::Saved, QFileInfo(path).fileName());
+    emit fileChanged();
+    return true;
+}
+
+bool Backend::openPath(const QString &path) {
+    QFile file(path);
+    if (!file.exists()) {
+        setNotice(Notice::Failed, tr("Could not open %1: file not found").arg(QFileInfo(path).fileName()));
+        return false;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        setNotice(Notice::Failed, tr("Could not open %1: %2").arg(QFileInfo(path).fileName(), file.errorString()));
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    if (file.error() != QFile::NoError) {
+        setNotice(Notice::Failed, tr("Could not open %1: %2").arg(QFileInfo(path).fileName(), file.errorString()));
+        return false;
+    }
+    QString error;
+    const bool csv = path.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive)
+                     || (!bytes.trimmed().startsWith('{') && !path.endsWith(QLatin1String(".omasheet"), Qt::CaseInsensitive));
+    beginResetModel();
+    resetSheet();
+    const bool ok = csv ? loadCsv(QString::fromUtf8(bytes), &error) : loadJson(bytes, &error);
+    if (!ok) {
+        resetSheet();
+        endResetModel();
+        setNotice(Notice::Failed, tr("Could not open %1: %2").arg(QFileInfo(path).fileName(), error));
+        emit fileChanged();
+        return false;
+    }
+    m_path = path;
+    m_saved = m_cells;
+    int rows = kMinRows;
+    int columns = kMinColumns;
+    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it) {
+        rows = qMax(rows, rowOf(it.key()) + 8);
+        columns = qMax(columns, columnOf(it.key()) + 4);
+    }
+    m_rows = qMin(kMaxRows, rows);
+    m_columns = qMin(kMaxColumns, columns);
+    m_currentRow = 0;
+    m_currentColumn = 0;
+    endResetModel();
+    refreshDirty();
+    setNotice(Notice::Opened, QFileInfo(path).fileName());
+    emit fileChanged();
+    emit geometryChanged();
+    emit historyChanged();
+    touchCurrent();
+    return true;
+}
+
+bool Backend::openUrl(const QUrl &url) {
+    if (!url.isLocalFile()) {
+        report(tr("Could not open %1: file not found").arg(url.toString()));
+        return false;
+    }
+    return openPath(url.toLocalFile());
+}
+
+bool Backend::saveUrl(const QUrl &url) {
+    if (!url.isLocalFile()) {
+        report(tr("Could not save %1: file not found").arg(url.toString()));
+        return false;
+    }
+    QString path = url.toLocalFile();
+    if (QFileInfo(path).suffix().isEmpty())
+        path += QStringLiteral(".omasheet");
+    return saveTo(path);
+}
+
+bool Backend::exportCsv(const QString &path) {
+    QString error;
+    if (!writeBytes(path, csvText(true).toUtf8(), &error)) {
+        setNotice(Notice::Failed, tr("Could not export %1: %2").arg(QFileInfo(path).fileName(), error));
+        return false;
+    }
+    setNotice(Notice::Saved, QFileInfo(path).fileName());
+    return true;
+}
+
+QStringList Backend::checkPath(const QString &path) {
+    Backend sheet;
+    if (!sheet.openPath(path))
+        return {sheet.status()};
+    QStringList problems;
+    for (auto it = sheet.m_cells.cbegin(); it != sheet.m_cells.cend(); ++it) {
+        if (!it.value().startsWith('='))
+            continue;
+        const SheetValue value = sheet.valueAt(rowOf(it.key()), columnOf(it.key()));
+        if (value.isError())
+            problems << addressOf(rowOf(it.key()), columnOf(it.key())) + ": " + value.text;
+    }
+    return problems;
+}
+
+void Backend::report(const QString &message) {
+    setNotice(Notice::Failed, message);
+}
+
+void Backend::retranslate() {
+    m_cache.clear();
+    if (m_rows > 0 && m_columns > 0)
+        emit dataChanged(index(0, 0), index(m_rows - 1, m_columns - 1));
+    emit fileChanged();
+    emit statusChanged();
+    touchCurrent();
+}
+
+quint64 Backend::key(int row, int column) {
+    return (quint64(column) << 32) | quint64(row);
+}
+
+int Backend::rowOf(quint64 id) {
+    return int(id & 0xffffffffu);
+}
+
+int Backend::columnOf(quint64 id) {
+    return int(id >> 32);
+}
+
+QString Backend::rawAt(int row, int column) const {
+    return m_cells.value(key(row, column));
+}
+
+SheetValue Backend::valueAt(int row, int column) const {
+    QSet<quint64> visiting;
+    return valueAt(row, column, visiting);
+}
+
+SheetValue Backend::valueAt(int row, int column, QSet<quint64> &visiting) const {
+    if (row < 0 || column < 0)
+        return SheetValue::empty();
+    const quint64 id = key(row, column);
+    if (visiting.contains(id))
+        return SheetValue::error(QStringLiteral("#CYCLE!"));
+    const auto cached = m_cache.constFind(id);
+    if (cached != m_cache.cend())
+        return cached.value();
+    visiting.insert(id);
+    const QString raw = m_cells.value(id);
+    SheetValue value;
+    if (raw.isEmpty())
+        value = SheetValue::empty();
+    else if (raw.startsWith('='))
+        value = evaluateFormula(raw, [&](int r, int c) { return valueAt(r, c, visiting); }, QLocale());
+    else
+        value = evaluateLiteral(raw, QLocale());
+    visiting.remove(id);
+    m_cache.insert(id, value);
+    return value;
+}
+
+void Backend::ensureSize(int rows, int columns) {
+    rows = qBound(kMinRows, rows, kMaxRows);
+    columns = qBound(kMinColumns, columns, kMaxColumns);
+    if (rows > m_rows) {
+        beginInsertRows({}, m_rows, rows - 1);
+        m_rows = rows;
+        endInsertRows();
+        emit geometryChanged();
+    }
+    if (columns > m_columns) {
+        beginInsertColumns({}, m_columns, columns - 1);
+        m_columns = columns;
+        endInsertColumns();
+        emit geometryChanged();
+    }
+}
+
+void Backend::apply(const QVector<Change> &changes, bool reverse) {
+    int maxRow = m_rows;
+    int maxColumn = m_columns;
+    for (const Change &change : changes) {
+        maxRow = qMax(maxRow, change.row + 1);
+        maxColumn = qMax(maxColumn, change.column + 1);
+    }
+    ensureSize(maxRow, maxColumn);
+    for (const Change &change : changes)
+        writeCell(change.row, change.column, reverse ? change.before : change.after);
+    refreshDirty();
+    emit dataChanged(index(0, 0), index(m_rows - 1, m_columns - 1));
+    touchCurrent();
+}
+
+void Backend::push(const QVector<Change> &changes) {
+    m_undo.append({changes});
+    if (m_undo.size() > 200)
+        m_undo.removeFirst();
+    m_redo.clear();
+}
+
+void Backend::writeCell(int row, int column, const QString &text) {
+    const quint64 id = key(row, column);
+    if (text.isEmpty())
+        m_cells.remove(id);
+    else
+        m_cells.insert(id, text);
+    m_cache.clear();
+}
+
+void Backend::refreshDirty() {
+    const bool now = m_cells != m_saved;
+    if (now == m_dirty)
+        return;
+    m_dirty = now;
+    emit dirtyChanged();
+    emit fileChanged();
+}
+
+void Backend::setNotice(Notice notice, const QString &arg, const QString &detail) {
+    m_notice = notice;
+    m_noticeArg = arg;
+    m_noticeDetail = detail;
+    emit statusChanged();
+}
+
+void Backend::touchCurrent() {
+    emit currentChanged();
+    emit rawTextChanged();
+    emit displayTextChanged();
+    emit statusChanged();
+}
+
+bool Backend::writeBytes(const QString &path, const QByteArray &bytes, QString *error) const {
+    QSaveFile file(path);
+    // A folder that can't hold a temporary file fails the save, rather than
+    // truncating the workbook and rewriting it in place.
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+QByteArray Backend::toJson() const {
+    QJsonObject cells;
+    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it)
+        cells.insert(addressOf(rowOf(it.key()), columnOf(it.key())), it.value());
+    const QJsonObject root{{QStringLiteral("format"), QStringLiteral("omasheet")},
+                           {QStringLiteral("version"), 1},
+                           {QStringLiteral("cells"), cells}};
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+bool Backend::loadJson(const QByteArray &bytes, QString *error) {
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        *error = tr("Not an Omasheet file");
+        return false;
+    }
+    const QJsonObject root = document.object();
+    if (root.value(QStringLiteral("version")).toInt() != 1) {
+        *error = tr("This sheet needs a newer Omasheet");
+        return false;
+    }
+    const QJsonObject cells = root.value(QStringLiteral("cells")).toObject();
+    for (auto it = cells.begin(); it != cells.end(); ++it) {
+        int row = 0;
+        int column = 0;
+        if (!parseAddress(it.key(), &row, &column) || !it.value().isString()) {
+            *error = tr("A cell address is not valid");
+            return false;
+        }
+        if (row >= kMaxRows || column >= kMaxColumns) {
+            *error = tr("The sheet is larger than Omasheet can open");
+            return false;
+        }
+        if (!it.value().toString().isEmpty())
+            m_cells.insert(key(row, column), it.value().toString());
+    }
+    return true;
+}
+
+bool Backend::loadCsv(const QString &text, QString *error) {
+    const QList<QStringList> rows = parseCsv(text);
+    for (int r = 0; r < rows.size(); ++r) {
+        if (r >= kMaxRows) {
+            *error = tr("The sheet is larger than Omasheet can open");
+            return false;
+        }
+        const QStringList fields = rows.at(r);
+        for (int c = 0; c < fields.size(); ++c) {
+            if (c >= kMaxColumns) {
+                *error = tr("The sheet is larger than Omasheet can open");
+                return false;
+            }
+            if (!fields.at(c).isEmpty())
+                m_cells.insert(key(r, c), fields.at(c));
+        }
+    }
+    return true;
+}
+
+void Backend::resetSheet() {
+    m_cells.clear();
+    m_cache.clear();
+    m_undo.clear();
+    m_redo.clear();
+    m_rows = kMinRows;
+    m_columns = kMinColumns;
+    m_currentRow = 0;
+    m_currentColumn = 0;
+    m_editing = false;
+    m_notice = Notice::None;
+    m_noticeArg.clear();
+    m_noticeDetail.clear();
+}
+
+QString Backend::csvText(bool values) const {
+    int rows = 0;
+    int columns = 0;
+    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it) {
+        rows = qMax(rows, rowOf(it.key()) + 1);
+        columns = qMax(columns, columnOf(it.key()) + 1);
+    }
+    QString out;
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < columns; ++c) {
+            if (c)
+                out += ',';
+            if (values) {
+                const SheetValue value = valueAt(r, c);
+                const bool guard = value.type != SheetValue::Number && value.type != SheetValue::Empty;
+                out += csvField(value.display(QLocale()), guard);
+            } else {
+                out += csvField(rawAt(r, c), false);
+            }
+        }
+        out += '\n';
+    }
+    return out;
+}

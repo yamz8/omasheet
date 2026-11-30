@@ -1,0 +1,51 @@
+![Omasheet totaling a column of prices](share/screenshot.png)
+
+Omasheet is a spreadsheet you drive from the keyboard. A cell holds text, a number, or a formula that starts with `=`.
+
+Open `examples/budget.omasheet` to see one.
+
+## Shortcuts
+
+Letter keys are for typing into a cell, so quit is Ctrl+Q.
+
+| Key | Action |
+| --- | --- |
+| Arrow keys | Move between cells |
+| Enter | Move down |
+| Shift+Enter | Move up |
+| Tab | Move right |
+| Shift+Tab | Move left |
+| Space, F2 | Edit the cell |
+| Delete | Clear the cell |
+| Escape | Cancel editing |
+| Ctrl+Z | Undo |
+| Ctrl+Shift+Z | Redo |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+S | Save |
+| Ctrl+Shift+S | Save as |
+| Ctrl+O | Open |
+| Ctrl+N | New sheet |
+| Ctrl+Home | Go to A1 |
+| ?, F1 | Show or hide the shortcuts |
+| Ctrl+Q | Quit |
+
+Typing replaces the current cell. Enter commits and moves down. A sheet with unsaved changes asks before it closes; Escape keeps the work.
+
+## Formulas
+
+`=B2*C2`, `=SUM(A1:A10)`, `=AVERAGE(B2:B9)`, `=IF(A1>10, "high", "low")`. Also `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `AND`, `OR`, `NOT`. A range is `A1:B3`. Text joins with `&`. Comparisons are `= <> < > <= >=`.
+
+Errors stay as formula tokens: `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#CYCLE!`, `#NUM!`.
+
+## Files
+
+Save writes `.omasheet`, a JSON file that keeps the formulas. A `.csv` save keeps the text you typed. `omasheet export` writes the computed values.
+
+```
+omasheet check budget.omasheet
+omasheet eval budget.omasheet --json
+omasheet export budget.omasheet totals.csv
+omasheet new empty.omasheet
+```
+
+`omasheet skill install` installs a short skill for coding agents.
