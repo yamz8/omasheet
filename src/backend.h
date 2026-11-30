@@ -1,8 +1,10 @@
 #pragma once
 
 #include "formula.h"
+#include "workbook.h"
 
 #include <QAbstractTableModel>
+#include <QStringList>
 #include <QHash>
 #include <QSet>
 #include <QUrl>
@@ -29,6 +31,10 @@ class Backend : public QAbstractTableModel {
     Q_PROPERTY(bool statusIsError READ statusIsError NOTIFY statusChanged)
     Q_PROPERTY(int gridRows READ rowCount NOTIFY geometryChanged)
     Q_PROPERTY(int gridColumns READ columnCount NOTIFY geometryChanged)
+    Q_PROPERTY(QStringList sheetNames READ sheetNames NOTIFY sheetsChanged)
+    Q_PROPERTY(int activeSheet READ activeSheet NOTIFY sheetsChanged)
+    Q_PROPERTY(int viewEpoch READ viewEpoch NOTIFY viewChanged)
+    Q_PROPERTY(int freezeRows READ freezeRows NOTIFY viewChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(QUrl suggestedSaveUrl READ suggestedSaveUrl NOTIFY fileChanged)
@@ -58,6 +64,10 @@ public:
     bool canUndo() const { return !m_undo.isEmpty(); }
     bool canRedo() const { return !m_redo.isEmpty(); }
     QUrl suggestedSaveUrl() const;
+    QStringList sheetNames() const;
+    int activeSheet() const { return m_book.active; }
+    int viewEpoch() const { return m_viewEpoch; }
+    int freezeRows() const;
 
     Q_INVOKABLE QString columnName(int column) const { return ::columnName(column); }
     Q_INVOKABLE void setCurrent(int row, int column);
@@ -73,6 +83,16 @@ public:
     Q_INVOKABLE void deleteRows();
     Q_INVOKABLE void insertColumns();
     Q_INVOKABLE void deleteColumns();
+    Q_INVOKABLE void addSheet();
+    Q_INVOKABLE void setActiveSheet(int index);
+    Q_INVOKABLE int columnWidth(int column) const;
+    Q_INVOKABLE int gridWidth() const;
+    Q_INVOKABLE void setColumnWidth(int column, int width);
+    Q_INVOKABLE void setFreezeRows(int rows);
+    Q_INVOKABLE void setCellFormat(int row, int column, const QString &format);
+    Q_INVOKABLE QString cellFormat(int row, int column) const;
+    Q_INVOKABLE void setCellExtra(int row, int column, const QString &key, const QString &value);
+    Q_INVOKABLE QString cellExtra(int row, int column, const QString &key) const;
     Q_INVOKABLE void setCell(int row, int column, const QString &text);
     Q_INVOKABLE QString cellRaw(int row, int column) const;
     Q_INVOKABLE QString cellDisplay(int row, int column) const;
@@ -106,6 +126,8 @@ signals:
     void statusChanged();
     void geometryChanged();
     void historyChanged();
+    void sheetsChanged();
+    void viewChanged();
 
 private:
     enum Role { RawRole = Qt::UserRole + 1, NumericRole, FaultRole };
@@ -116,6 +138,13 @@ private:
         int column = 0;
         QString before;
         QString after;
+        QString beforeFormat;
+        QString afterFormat;
+        bool tracksFormat = false;
+
+        Change() = default;
+        Change(int row, int column, const QString &before, const QString &after)
+            : row(row), column(column), before(before), after(after) {}
     };
     struct Step {
         QVector<Change> changes;
@@ -139,7 +168,14 @@ private:
     Box selection() const;
     int selectionCount() const;
     void commitChanges(QVector<Change> changes);
-    void replaceCells(const QHash<quint64, QString> &next);
+    void replaceCells(const QHash<quint64, Cell> &next);
+    Sheet &active();
+    const Sheet &active() const;
+    QHash<quint64, Cell> &cells();
+    const QHash<quint64, Cell> &cells() const;
+    void installBook(Workbook book);
+    void fitToCells();
+    QString workbookError(WorkbookError error) const;
     bool shiftGrid(bool rows, int at, int count, bool remove);
     void fill(bool down);
     void apply(const QVector<Change> &changes, bool reverse);
@@ -167,8 +203,9 @@ private:
     Notice m_notice = Notice::None;
     QString m_noticeArg;
     QString m_noticeDetail;
-    QHash<quint64, QString> m_cells;
-    QHash<quint64, QString> m_saved;
+    Workbook m_book;
+    Workbook m_savedBook;
+    int m_viewEpoch = 0;
     mutable QHash<quint64, SheetValue> m_cache;
     QVector<Step> m_undo;
     QVector<Step> m_redo;

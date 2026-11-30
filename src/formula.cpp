@@ -1,5 +1,7 @@
 #include "formula.h"
 
+#include "functions.h"
+
 #include <QLocale>
 #include <QRegularExpression>
 
@@ -626,6 +628,16 @@ private:
             return evalAggregate(e, name);
         if (name == QLatin1String("ROUND") || name == QLatin1String("ABS") || name == QLatin1String("INT"))
             return evalNumeric(e, name);
+        FunctionCall call;
+        call.argc = e.args.size();
+        call.valueAt = [&](int index) { return eval(e.args.at(index)); };
+        call.isRange = [&](int index) { return e.args.at(index).kind == Kind::Range; };
+        call.each = [&](int index, const std::function<void(const SheetValue &)> &visit) {
+            return each(e.args.at(index), visit);
+        };
+        SheetValue registered;
+        if (callSheetFunction(name, call, &registered))
+            return registered;
         return SheetValue::error(QStringLiteral("#NAME?"));
     }
 

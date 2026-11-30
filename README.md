@@ -2,7 +2,7 @@
 
 Omasheet is a spreadsheet you drive from the keyboard. A cell holds text, a number, or a formula that starts with `=`.
 
-Open `examples/budget.omasheet` to see one.
+Open `examples/budget.omasheet` to see one. Save writes a version 2 workbook: several sheets, a display format on a cell, and column widths. Version 1 files still open. How to add a function, a number format, or an Excel reader is in `docs/workbook.md`.
 
 ## Shortcuts
 
@@ -31,7 +31,9 @@ Letter keys are for typing into a cell, so quit is Ctrl+Q.
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save as |
 | Ctrl+O | Open |
-| Ctrl+N | New sheet |
+| Ctrl+N | New workbook |
+| Ctrl+T | Add a sheet |
+| Ctrl+Tab | Next sheet |
 | Ctrl+Home | Go to A1 |
 | ?, F1 | Show or hide the shortcuts |
 | Ctrl+Q | Quit |

@@ -5,7 +5,7 @@ description: Evaluate, check, create, and export Omasheet workbooks from the com
 
 # Omasheet
 
-Omasheet is a keyboard-first spreadsheet. A workbook is a JSON file ending in `.omasheet`. Cell text is stored as typed. A formula starts with `=`.
+Omasheet is a keyboard-first spreadsheet. A workbook is a JSON file ending in `.omasheet`. Save writes version 2 (several sheets, a display format, column widths). Version 1 files still open. CSV is a flat import and export. To add a function, a number format, or an Excel reader without editing the engine, read `docs/workbook.md`.
 
 ## Formulas
 

@@ -188,6 +188,9 @@ ApplicationWindow {
     // and on Linux Quit is Ctrl+Q.
     Shortcut { sequence: "Ctrl+Q"; enabled: !confirm.opened; onActivated: win.request("quit") }
     Shortcut { sequence: "Ctrl+Home"; enabled: !win.keysTaken; onActivated: backend.setCurrent(0, 0) }
+    Shortcut { sequence: "Ctrl+T"; enabled: !win.keysTaken; onActivated: backend.addSheet() }
+    Shortcut { sequence: "Ctrl+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + 1) % backend.sheetNames.length) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + backend.sheetNames.length - 1) % backend.sheetNames.length) }
     Shortcut { sequence: "?"; enabled: !formula.activeFocus && !confirm.opened; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "F1"; enabled: !formula.activeFocus && !confirm.opened; onActivated: help.opened ? help.close() : help.open() }
 
@@ -412,7 +415,7 @@ ApplicationWindow {
                     anchors.top: parent.top
                     height: win.cellH
                     contentX: table.contentX
-                    contentWidth: backend.gridColumns * win.cellW
+                    contentWidth: backend.viewEpoch >= 0 ? backend.gridWidth() : width
                     interactive: false
                     clip: true
 
@@ -421,7 +424,8 @@ ApplicationWindow {
                             model: backend.gridColumns
                             delegate: Rectangle {
                                 required property int index
-                                width: win.cellW
+                                readonly property int epoch: backend.viewEpoch
+                                width: epoch >= 0 ? backend.columnWidth(index) : win.cellW
                                 height: win.cellH
                                 readonly property bool current: index === backend.currentColumn
                                 readonly property bool inSelection: index >= Math.min(backend.anchorColumn, backend.currentColumn)
@@ -453,7 +457,7 @@ ApplicationWindow {
                     onWidthChanged: if (width > 40) win.reveal()
                         model: backend
                         reuseItems: true
-                        columnWidthProvider: function(column) { return win.cellW }
+                        columnWidthProvider: function(column) { return backend.viewEpoch >= 0 ? backend.columnWidth(column) : win.cellW }
                         rowHeightProvider: function(row) { return win.cellH }
                         delegate: Rectangle {
                             required property int row
@@ -513,6 +517,40 @@ ApplicationWindow {
                         }
                     }
                 }
+
+            Flickable {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                contentWidth: sheetTabs.width
+                flickableDirection: Flickable.HorizontalFlick
+                clip: true
+                Row {
+                    id: sheetTabs
+                    spacing: 4
+                    Repeater {
+                        model: backend.sheetNames
+                        delegate: Rectangle {
+                            required property string modelData
+                            required property int index
+                            width: Math.max(72, tabLabel.implicitWidth + 20)
+                            height: 28
+                            radius: Math.min(4, theme.radius)
+                            color: index === backend.activeSheet ? theme.accent : win.wash(0.08)
+                            Label {
+                                id: tabLabel
+                                anchors.centerIn: parent
+                                text: modelData
+                                font.pixelSize: 12
+                                color: index === backend.activeSheet ? theme.accentForeground : theme.foreground
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: backend.setActiveSheet(index)
+                            }
+                        }
+                    }
+                }
+            }
 
             Item {
                 Layout.fillWidth: true
@@ -608,6 +646,9 @@ ApplicationWindow {
                         { keys: "Ctrl+Shift+S", action: qsTr("Save as") },
                         { keys: "Ctrl+O", action: qsTr("Open") },
                         { keys: "Ctrl+N", action: qsTr("New sheet") },
+                        { keys: "Ctrl+T", action: qsTr("Add a sheet") },
+                        { keys: "Ctrl+Tab", action: qsTr("Next sheet") },
+                        { keys: "Ctrl+Shift+Tab", action: qsTr("Previous sheet") },
                         { keys: "Ctrl+Home", action: qsTr("Go to A1") },
                         { keys: "?  F1", action: qsTr("Show or hide the shortcuts") },
                         { keys: "Ctrl+Q", action: qsTr("Quit") }

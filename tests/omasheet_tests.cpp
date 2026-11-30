@@ -17,6 +17,8 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "formats.h"
+#include "functions.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -351,6 +353,56 @@ private slots:
         sheet.undo();
         QCOMPARE(sheet.cellRaw(0, 0), "1");
         QCOMPARE(sheet.cellRaw(1, 0), "=A1");
+    }
+
+    void workbookKeepsSheetsFormatsAndExtensions() {
+        QTemporaryDir dir;
+        Backend sheet;
+        sheet.setCell(0, 0, "=1+1");
+        sheet.setCellFormat(0, 0, "currency");
+        sheet.setCellExtra(0, 0, "comment", "note");
+        sheet.setColumnWidth(0, 180);
+        sheet.setFreezeRows(1);
+        sheet.addSheet();
+        sheet.setCell(0, 0, "Second");
+        const QString path = dir.filePath("book.omasheet");
+        QVERIFY(sheet.saveTo(path));
+
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(root.value("version").toInt(), 2);
+        QCOMPARE(root.value("sheets").toArray().size(), 2);
+
+        Backend loaded;
+        QVERIFY(loaded.openPath(path));
+        QCOMPARE(loaded.sheetNames().size(), 2);
+        QCOMPARE(loaded.cellRaw(0, 0), "Second");
+        QCOMPARE(loaded.cellFormat(0, 0), "general");
+        loaded.setActiveSheet(0);
+        QCOMPARE(loaded.cellRaw(0, 0), "=1+1");
+        QCOMPARE(loaded.cellFormat(0, 0), "currency");
+        QCOMPARE(loaded.cellExtra(0, 0, "comment"), "note");
+        QCOMPARE(loaded.columnWidth(0), 180);
+        QCOMPARE(loaded.freezeRows(), 1);
+        QCOMPARE(loaded.cellDisplay(0, 0), QLocale().toString(2));
+
+        registerSheetFunction(QStringLiteral("DOUBLE"), [](const FunctionCall &call) {
+            if (call.argc != 1 || call.isRange(0))
+                return SheetValue::error(QStringLiteral("#VALUE!"));
+            const SheetValue value = call.valueAt(0);
+            if (value.type != SheetValue::Number)
+                return SheetValue::error(QStringLiteral("#VALUE!"));
+            return SheetValue::fromNumber(value.number * 2);
+        });
+        loaded.setCell(1, 0, "=DOUBLE(3)");
+        QCOMPARE(loaded.cellDisplay(1, 0), QLocale().toString(6));
+
+        registerNumberFormat(QStringLiteral("pair"), [](const SheetValue &value, const QLocale &locale) {
+            return value.display(locale) + QStringLiteral("!");
+        });
+        loaded.setCellFormat(1, 0, "pair");
+        QCOMPARE(loaded.cellDisplay(1, 0), QLocale().toString(6) + "!");
     }
 
     void pasteFillsABlockAsOneUndo() {

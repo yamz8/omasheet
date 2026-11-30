@@ -1,5 +1,7 @@
 #include "backend.h"
 
+#include "formats.h"
+
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
@@ -93,7 +95,10 @@ QString csvField(const QString &value, bool guard) {
 
 } // namespace
 
-Backend::Backend(QObject *parent) : QAbstractTableModel(parent) {}
+Backend::Backend(QObject *parent) : QAbstractTableModel(parent) {
+    resetSheet();
+    m_savedBook = m_book;
+}
 
 int Backend::rowCount(const QModelIndex &parent) const {
     return parent.isValid() ? 0 : m_rows;
@@ -109,7 +114,7 @@ QVariant Backend::data(const QModelIndex &index, int role) const {
     const SheetValue value = valueAt(index.row(), index.column());
     switch (role) {
     case Qt::DisplayRole:
-        return value.display(QLocale());
+        return formatCell(value, cells().value(key(index.row(), index.column())).format, QLocale());
     case RawRole:
         return rawAt(index.row(), index.column());
     case NumericRole:
@@ -276,7 +281,7 @@ QString Backend::cellRaw(int row, int column) const {
 }
 
 QString Backend::cellDisplay(int row, int column) const {
-    return valueAt(row, column).display(QLocale());
+    return formatCell(valueAt(row, column), cells().value(key(row, column)).format, QLocale());
 }
 
 void Backend::undo() {
@@ -399,7 +404,7 @@ void Backend::paste() {
 void Backend::newSheet() {
     beginResetModel();
     resetSheet();
-    m_saved.clear();
+    m_savedBook = m_book;
     m_path.clear();
     endResetModel();
     refreshDirty();
@@ -407,6 +412,8 @@ void Backend::newSheet() {
     emit fileChanged();
     emit geometryChanged();
     emit historyChanged();
+    emit sheetsChanged();
+    emit viewChanged();
     touchCurrent();
 }
 
@@ -427,7 +434,7 @@ bool Backend::saveTo(const QString &path) {
         return false;
     }
     m_path = path;
-    m_saved = m_cells;
+    m_savedBook = m_book;
     refreshDirty();
     setNotice(Notice::Saved, QFileInfo(path).fileName());
     emit fileChanged();
@@ -450,11 +457,26 @@ bool Backend::openPath(const QString &path) {
         return false;
     }
     QString error;
-    const bool csv = path.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive)
-                     || (!bytes.trimmed().startsWith('{') && !path.endsWith(QLatin1String(".omasheet"), Qt::CaseInsensitive));
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    Workbook imported;
+    WorkbookError importedError = WorkbookError::None;
+    const bool registered = suffix != QLatin1String("omasheet") && suffix != QLatin1String("csv")
+                            && readRegisteredWorkbook(suffix, path, bytes, &imported, &importedError);
+    const bool csv = !registered && (suffix == QLatin1String("csv")
+                                     || (!bytes.trimmed().startsWith('{') && suffix != QLatin1String("omasheet")));
     beginResetModel();
     resetSheet();
-    const bool ok = csv ? loadCsv(QString::fromUtf8(bytes), &error) : loadJson(bytes, &error);
+    bool ok = false;
+    if (registered) {
+        if (importedError == WorkbookError::None && !imported.sheets.isEmpty()) {
+            m_book = imported;
+            ok = true;
+        } else {
+            error = workbookError(importedError == WorkbookError::None ? WorkbookError::NotAWorkbook : importedError);
+        }
+    } else {
+        ok = csv ? loadCsv(QString::fromUtf8(bytes), &error) : loadJson(bytes, &error);
+    }
     if (!ok) {
         resetSheet();
         endResetModel();
@@ -463,23 +485,22 @@ bool Backend::openPath(const QString &path) {
         return false;
     }
     m_path = path;
-    m_saved = m_cells;
-    int rows = kMinRows;
-    int columns = kMinColumns;
-    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it) {
-        rows = qMax(rows, rowOf(it.key()) + 8);
-        columns = qMax(columns, columnOf(it.key()) + 4);
-    }
-    m_rows = qMin(kMaxRows, rows);
-    m_columns = qMin(kMaxColumns, columns);
+    if (m_book.versionRead == 1 && !m_book.sheets.isEmpty())
+        m_book.sheets[0].name = QFileInfo(path).completeBaseName();
+    m_savedBook = m_book;
+    fitToCells();
     m_currentRow = 0;
     m_currentColumn = 0;
+    m_anchorRow = 0;
+    m_anchorColumn = 0;
     endResetModel();
     refreshDirty();
     setNotice(Notice::Opened, QFileInfo(path).fileName());
     emit fileChanged();
     emit geometryChanged();
     emit historyChanged();
+    emit sheetsChanged();
+    emit viewChanged();
     touchCurrent();
     return true;
 }
@@ -518,12 +539,17 @@ QStringList Backend::checkPath(const QString &path) {
     if (!sheet.openPath(path))
         return {sheet.status()};
     QStringList problems;
-    for (auto it = sheet.m_cells.cbegin(); it != sheet.m_cells.cend(); ++it) {
-        if (!it.value().startsWith('='))
-            continue;
-        const SheetValue value = sheet.valueAt(rowOf(it.key()), columnOf(it.key()));
-        if (value.isError())
-            problems << addressOf(rowOf(it.key()), columnOf(it.key())) + ": " + value.text;
+    for (int i = 0; i < sheet.m_book.sheets.size(); ++i) {
+        sheet.m_book.active = i;
+        sheet.m_cache.clear();
+        for (auto it = sheet.cells().cbegin(); it != sheet.cells().cend(); ++it) {
+            if (!it.value().raw.startsWith('='))
+                continue;
+            const SheetValue value = sheet.valueAt(rowOf(it.key()), columnOf(it.key()));
+            if (value.isError())
+                problems << sheet.m_book.sheets.at(i).name + "!" + addressOf(rowOf(it.key()), columnOf(it.key())) + ": "
+                         + value.text;
+        }
     }
     return problems;
 }
@@ -541,8 +567,24 @@ void Backend::retranslate() {
     touchCurrent();
 }
 
+Sheet &Backend::active() {
+    return m_book.sheets[m_book.active];
+}
+
+const Sheet &Backend::active() const {
+    return m_book.sheets[m_book.active];
+}
+
+QHash<quint64, Cell> &Backend::cells() {
+    return active().cells;
+}
+
+const QHash<quint64, Cell> &Backend::cells() const {
+    return active().cells;
+}
+
 quint64 Backend::key(int row, int column) {
-    return (quint64(column) << 32) | quint64(row);
+    return cellKey(row, column);
 }
 
 int Backend::rowOf(quint64 id) {
@@ -554,7 +596,7 @@ int Backend::columnOf(quint64 id) {
 }
 
 QString Backend::rawAt(int row, int column) const {
-    return m_cells.value(key(row, column));
+    return cells().value(key(row, column)).raw;
 }
 
 SheetValue Backend::valueAt(int row, int column) const {
@@ -572,7 +614,7 @@ SheetValue Backend::valueAt(int row, int column, QSet<quint64> &visiting) const 
     if (cached != m_cache.cend())
         return cached.value();
     visiting.insert(id);
-    const QString raw = m_cells.value(id);
+    const QString raw = cells().value(id).raw;
     SheetValue value;
     if (raw.isEmpty())
         value = SheetValue::empty();
@@ -614,18 +656,27 @@ void Backend::commitChanges(QVector<Change> changes) {
     emit historyChanged();
 }
 
-void Backend::replaceCells(const QHash<quint64, QString> &next) {
+void Backend::replaceCells(const QHash<quint64, Cell> &next) {
     QSet<quint64> ids;
-    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it)
+    for (auto it = cells().cbegin(); it != cells().cend(); ++it)
         ids.insert(it.key());
     for (auto it = next.cbegin(); it != next.cend(); ++it)
         ids.insert(it.key());
     QVector<Change> changes;
     for (quint64 id : ids) {
-        const QString before = m_cells.value(id);
-        const QString after = next.value(id);
-        if (before != after)
-            changes.append({rowOf(id), columnOf(id), before, after});
+        const Cell before = cells().value(id);
+        const Cell after = next.value(id);
+        if (before == after)
+            continue;
+        Change change;
+        change.row = rowOf(id);
+        change.column = columnOf(id);
+        change.before = before.raw;
+        change.after = after.raw;
+        change.beforeFormat = before.format;
+        change.afterFormat = after.format;
+        change.tracksFormat = true;
+        changes.append(change);
     }
     commitChanges(std::move(changes));
 }
@@ -633,15 +684,16 @@ void Backend::replaceCells(const QHash<quint64, QString> &next) {
 bool Backend::shiftGrid(bool rows, int at, int count, bool remove) {
     if (count < 1 || at < 0)
         return false;
-    QHash<quint64, QString> next;
-    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it) {
+    QHash<quint64, Cell> next;
+    for (auto it = cells().cbegin(); it != cells().cend(); ++it) {
         int row = rowOf(it.key());
         int column = columnOf(it.key());
         const int index = rows ? row : column;
         if (remove && index >= at && index < at + count)
             continue;
-        const QString text = remove ? shiftReferencesForDelete(it.value(), rows, at, count)
-                                    : shiftReferencesForInsert(it.value(), rows, at, count);
+        Cell cell = it.value();
+        cell.raw = remove ? shiftReferencesForDelete(cell.raw, rows, at, count)
+                          : shiftReferencesForInsert(cell.raw, rows, at, count);
         if (!remove && index >= at) {
             if (rows)
                 row += count;
@@ -657,8 +709,8 @@ bool Backend::shiftGrid(bool rows, int at, int count, bool remove) {
             report(tr("That would push cells off the sheet"));
             return false;
         }
-        if (!text.isEmpty())
-            next.insert(key(row, column), text);
+        if (!cell.raw.isEmpty() || !cell.format.isEmpty() || !cell.extra.isEmpty())
+            next.insert(key(row, column), cell);
     }
     replaceCells(next);
     return true;
@@ -728,8 +780,21 @@ void Backend::apply(const QVector<Change> &changes, bool reverse) {
         maxColumn = qMax(maxColumn, change.column + 1);
     }
     ensureSize(maxRow, maxColumn);
-    for (const Change &change : changes)
-        writeCell(change.row, change.column, reverse ? change.before : change.after);
+    for (const Change &change : changes) {
+        if (change.tracksFormat) {
+            const quint64 id = key(change.row, change.column);
+            Cell cell = cells().value(id);
+            cell.raw = reverse ? change.before : change.after;
+            cell.format = reverse ? change.beforeFormat : change.afterFormat;
+            if (cell.raw.isEmpty() && cell.format.isEmpty() && cell.extra.isEmpty())
+                cells().remove(id);
+            else
+                cells().insert(id, cell);
+            m_cache.clear();
+        } else {
+            writeCell(change.row, change.column, reverse ? change.before : change.after);
+        }
+    }
     refreshDirty();
     emit dataChanged(index(0, 0), index(m_rows - 1, m_columns - 1));
     touchCurrent();
@@ -744,15 +809,17 @@ void Backend::push(const QVector<Change> &changes) {
 
 void Backend::writeCell(int row, int column, const QString &text) {
     const quint64 id = key(row, column);
-    if (text.isEmpty())
-        m_cells.remove(id);
+    Cell cell = cells().value(id);
+    cell.raw = text;
+    if (cell.raw.isEmpty() && cell.format.isEmpty() && cell.extra.isEmpty())
+        cells().remove(id);
     else
-        m_cells.insert(id, text);
+        cells().insert(id, cell);
     m_cache.clear();
 }
 
 void Backend::refreshDirty() {
-    const bool now = m_cells != m_saved;
+    const bool now = m_book != m_savedBook;
     if (now == m_dirty)
         return;
     m_dirty = now;
@@ -786,43 +853,36 @@ bool Backend::writeBytes(const QString &path, const QByteArray &bytes, QString *
     return true;
 }
 
+QString Backend::workbookError(WorkbookError error) const {
+    switch (error) {
+    case WorkbookError::TooNew:
+        return tr("This sheet needs a newer Omasheet");
+    case WorkbookError::BadAddress:
+        return tr("A cell address is not valid");
+    case WorkbookError::TooBig:
+        return tr("The sheet is larger than Omasheet can open");
+    case WorkbookError::None:
+    case WorkbookError::NotAWorkbook:
+        return tr("Not an Omasheet file");
+    }
+    return tr("Not an Omasheet file");
+}
+
 QByteArray Backend::toJson() const {
-    QJsonObject cells;
-    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it)
-        cells.insert(addressOf(rowOf(it.key()), columnOf(it.key())), it.value());
-    const QJsonObject root{{QStringLiteral("format"), QStringLiteral("omasheet")},
-                           {QStringLiteral("version"), 1},
-                           {QStringLiteral("cells"), cells}};
-    return QJsonDocument(root).toJson(QJsonDocument::Indented);
+    return writeWorkbook(m_book);
 }
 
 bool Backend::loadJson(const QByteArray &bytes, QString *error) {
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        *error = tr("Not an Omasheet file");
+    Workbook book;
+    WorkbookError failed = WorkbookError::None;
+    if (!readWorkbook(bytes, &book, &failed)) {
+        *error = workbookError(failed);
         return false;
     }
-    const QJsonObject root = document.object();
-    if (root.value(QStringLiteral("version")).toInt() != 1) {
-        *error = tr("This sheet needs a newer Omasheet");
-        return false;
-    }
-    const QJsonObject cells = root.value(QStringLiteral("cells")).toObject();
-    for (auto it = cells.begin(); it != cells.end(); ++it) {
-        int row = 0;
-        int column = 0;
-        if (!parseAddress(it.key(), &row, &column) || !it.value().isString()) {
-            *error = tr("A cell address is not valid");
-            return false;
-        }
-        if (row >= kMaxRows || column >= kMaxColumns) {
-            *error = tr("The sheet is larger than Omasheet can open");
-            return false;
-        }
-        if (!it.value().toString().isEmpty())
-            m_cells.insert(key(row, column), it.value().toString());
-    }
+    m_book = book;
+    if (m_book.sheets.isEmpty())
+        resetSheet();
+    m_book.active = qBound(0, m_book.active, m_book.sheets.size() - 1);
     return true;
 }
 
@@ -839,15 +899,22 @@ bool Backend::loadCsv(const QString &text, QString *error) {
                 *error = tr("The sheet is larger than Omasheet can open");
                 return false;
             }
-            if (!fields.at(c).isEmpty())
-                m_cells.insert(key(r, c), fields.at(c));
+            if (!fields.at(c).isEmpty()) {
+                Cell cell;
+                cell.raw = fields.at(c);
+                cells().insert(key(r, c), cell);
+            }
         }
     }
     return true;
 }
 
 void Backend::resetSheet() {
-    m_cells.clear();
+    m_book = Workbook();
+    Sheet sheet;
+    sheet.name = tr("Sheet %1").arg(1);
+    m_book.sheets.append(sheet);
+    m_book.active = 0;
     m_cache.clear();
     m_undo.clear();
     m_redo.clear();
@@ -863,10 +930,28 @@ void Backend::resetSheet() {
     m_noticeDetail.clear();
 }
 
+void Backend::fitToCells() {
+    int rows = kMinRows;
+    int columns = kMinColumns;
+    for (auto it = cells().cbegin(); it != cells().cend(); ++it) {
+        rows = qMax(rows, rowOf(it.key()) + 8);
+        columns = qMax(columns, columnOf(it.key()) + 4);
+    }
+    m_rows = qMin(kMaxRows, rows);
+    m_columns = qMin(kMaxColumns, columns);
+}
+
+void Backend::installBook(Workbook book) {
+    m_book = std::move(book);
+    if (m_book.sheets.isEmpty())
+        resetSheet();
+    m_book.active = qBound(0, m_book.active, m_book.sheets.size() - 1);
+}
+
 QString Backend::csvText(bool values) const {
     int rows = 0;
     int columns = 0;
-    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it) {
+    for (auto it = cells().cbegin(); it != cells().cend(); ++it) {
         rows = qMax(rows, rowOf(it.key()) + 1);
         columns = qMax(columns, columnOf(it.key()) + 1);
     }
@@ -886,4 +971,119 @@ QString Backend::csvText(bool values) const {
         out += '\n';
     }
     return out;
+}
+
+QStringList Backend::sheetNames() const {
+    QStringList names;
+    for (const Sheet &sheet : m_book.sheets)
+        names << sheet.name;
+    return names;
+}
+
+int Backend::freezeRows() const {
+    return m_book.sheets.isEmpty() ? 0 : active().freezeRows;
+}
+
+int Backend::columnWidth(int column) const {
+    if (m_book.sheets.isEmpty())
+        return kDefaultColumnWidth;
+    return active().columnWidths.value(column, kDefaultColumnWidth);
+}
+
+int Backend::gridWidth() const {
+    int width = 0;
+    for (int column = 0; column < m_columns; ++column)
+        width += columnWidth(column);
+    return width;
+}
+
+void Backend::setColumnWidth(int column, int width) {
+    if (column < 0 || column >= kMaxColumns || width < 32)
+        return;
+    active().columnWidths.insert(column, width);
+    ++m_viewEpoch;
+    refreshDirty();
+    emit viewChanged();
+    emit geometryChanged();
+}
+
+void Backend::setFreezeRows(int rows) {
+    active().freezeRows = qBound(0, rows, kMaxRows);
+    ++m_viewEpoch;
+    refreshDirty();
+    emit viewChanged();
+}
+
+void Backend::setCellFormat(int row, int column, const QString &format) {
+    if (row < 0 || column < 0)
+        return;
+    const quint64 id = key(row, column);
+    Cell cell = cells().value(id);
+    if (cell.format == format)
+        return;
+    cell.format = format.compare(QLatin1String("general"), Qt::CaseInsensitive) == 0 ? QString() : format;
+    if (cell.raw.isEmpty() && cell.format.isEmpty() && cell.extra.isEmpty())
+        cells().remove(id);
+    else
+        cells().insert(id, cell);
+    m_cache.clear();
+    refreshDirty();
+    if (row < m_rows && column < m_columns)
+        emit dataChanged(index(row, column), index(row, column));
+}
+
+QString Backend::cellFormat(int row, int column) const {
+    const QString format = cells().value(key(row, column)).format;
+    return format.isEmpty() ? QStringLiteral("general") : format;
+}
+
+void Backend::setCellExtra(int row, int column, const QString &keyName, const QString &value) {
+    if (row < 0 || column < 0 || keyName.isEmpty())
+        return;
+    const quint64 id = key(row, column);
+    Cell cell = cells().value(id);
+    if (value.isEmpty())
+        cell.extra.remove(keyName);
+    else
+        cell.extra.insert(keyName, value);
+    if (cell.raw.isEmpty() && cell.format.isEmpty() && cell.extra.isEmpty())
+        cells().remove(id);
+    else
+        cells().insert(id, cell);
+    refreshDirty();
+}
+
+QString Backend::cellExtra(int row, int column, const QString &keyName) const {
+    return cells().value(key(row, column)).extra.value(keyName).toString();
+}
+
+void Backend::addSheet() {
+    Sheet sheet;
+    sheet.name = tr("Sheet %1").arg(m_book.sheets.size() + 1);
+    m_book.sheets.append(sheet);
+    refreshDirty();
+    setActiveSheet(m_book.sheets.size() - 1);
+}
+
+void Backend::setActiveSheet(int index) {
+    if (m_book.sheets.isEmpty() || index < 0 || index >= m_book.sheets.size() || index == m_book.active)
+        return;
+    beginResetModel();
+    m_book.active = index;
+    m_cache.clear();
+    m_undo.clear();
+    m_redo.clear();
+    fitToCells();
+    m_currentRow = 0;
+    m_currentColumn = 0;
+    m_anchorRow = 0;
+    m_anchorColumn = 0;
+    m_editing = false;
+    endResetModel();
+    ++m_viewEpoch;
+    emit sheetsChanged();
+    emit viewChanged();
+    emit geometryChanged();
+    emit historyChanged();
+    touchCurrent();
 }
