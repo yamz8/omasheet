@@ -11,12 +11,19 @@ Letter keys are for typing into a cell, so quit is Ctrl+Q.
 | Key | Action |
 | --- | --- |
 | Arrow keys | Move between cells |
+| Shift+arrows | Extend the selection |
 | Enter | Move down |
 | Shift+Enter | Move up |
 | Tab | Move right |
 | Shift+Tab | Move left |
 | Space, F2 | Edit the cell |
-| Delete | Clear the cell |
+| Delete | Clear the selection |
+| Ctrl+D | Fill down, adjusting relative references |
+| Ctrl+R | Fill right |
+| Ctrl+Shift+= | Insert a row |
+| Ctrl+- | Delete the selected rows |
+| Ctrl+Alt+= | Insert a column |
+| Ctrl+Alt+- | Delete the selected columns |
 | Escape | Cancel editing |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z | Redo |

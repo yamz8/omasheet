@@ -43,3 +43,13 @@ SheetValue evaluateFormula(const QString &formula, const CellLookup &cell, const
 QString columnName(int column);
 QString addressOf(int row, int column);
 bool parseAddress(const QString &text, int *row, int *column);
+
+// Rewrites relative references by a row and column delta. $ locks that axis.
+// A reference that would leave the sheet becomes #REF!. Strings are copied as typed.
+QString shiftReferences(const QString &raw, int dRow, int dColumn);
+
+// Inserting or deleting rows (rows = false means columns) moves every reference
+// at or past the edit, absolute ones included. A reference to a deleted cell
+// becomes #REF!.
+QString shiftReferencesForInsert(const QString &raw, bool rows, int at, int count);
+QString shiftReferencesForDelete(const QString &raw, bool rows, int at, int count);

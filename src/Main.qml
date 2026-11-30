@@ -155,6 +155,16 @@ ApplicationWindow {
     Shortcut { sequence: "Down"; enabled: !win.keysTaken; onActivated: backend.move(1, 0) }
     Shortcut { sequence: "Left"; enabled: !win.keysTaken; onActivated: backend.move(0, -1) }
     Shortcut { sequence: "Right"; enabled: !win.keysTaken; onActivated: backend.move(0, 1) }
+    Shortcut { sequence: "Shift+Up"; enabled: !win.keysTaken; onActivated: backend.extend(-1, 0) }
+    Shortcut { sequence: "Shift+Down"; enabled: !win.keysTaken; onActivated: backend.extend(1, 0) }
+    Shortcut { sequence: "Shift+Left"; enabled: !win.keysTaken; onActivated: backend.extend(0, -1) }
+    Shortcut { sequence: "Shift+Right"; enabled: !win.keysTaken; onActivated: backend.extend(0, 1) }
+    Shortcut { sequence: "Ctrl+D"; enabled: !win.keysTaken; onActivated: backend.fillDown() }
+    Shortcut { sequence: "Ctrl+R"; enabled: !win.keysTaken; onActivated: backend.fillRight() }
+    Shortcut { sequence: "Ctrl+Shift+="; enabled: !win.keysTaken; onActivated: backend.insertRows() }
+    Shortcut { sequence: "Ctrl+-"; enabled: !win.keysTaken; onActivated: backend.deleteRows() }
+    Shortcut { sequence: "Ctrl+Alt+="; enabled: !win.keysTaken; onActivated: backend.insertColumns() }
+    Shortcut { sequence: "Ctrl+Alt+-"; enabled: !win.keysTaken; onActivated: backend.deleteColumns() }
     Shortcut { sequence: "Return"; enabled: !win.keysTaken; onActivated: backend.move(1, 0) }
     Shortcut { sequence: "Enter"; enabled: !win.keysTaken; onActivated: backend.move(1, 0) }
     Shortcut { sequence: "Tab"; enabled: !win.keysTaken; onActivated: backend.move(0, 1) }
@@ -378,12 +388,16 @@ ApplicationWindow {
                                     required property int index
                                     width: win.headW
                                     height: win.cellH
-                                    color: index === backend.currentRow ? theme.accent : win.wash(0.06)
+                                    readonly property bool current: index === backend.currentRow
+                                    readonly property bool inSelection: index >= Math.min(backend.anchorRow, backend.currentRow)
+                                            && index <= Math.max(backend.anchorRow, backend.currentRow)
+                                            && backend.anchorColumn !== backend.currentColumn
+                                    color: current ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.16)) : win.wash(0.06)
                                     Label {
                                         anchors.centerIn: parent
                                         text: index + 1
                                         font.pixelSize: 12
-                                        color: index === backend.currentRow ? theme.accentForeground : (theme.colors.muted || theme.foreground)
+                                        color: current ? theme.accentForeground : theme.foreground
                                     }
                                 }
                             }
@@ -409,13 +423,17 @@ ApplicationWindow {
                                 required property int index
                                 width: win.cellW
                                 height: win.cellH
-                                color: index === backend.currentColumn ? theme.accent : win.wash(0.08)
+                                readonly property bool current: index === backend.currentColumn
+                                readonly property bool inSelection: index >= Math.min(backend.anchorColumn, backend.currentColumn)
+                                        && index <= Math.max(backend.anchorColumn, backend.currentColumn)
+                                        && backend.anchorRow !== backend.currentRow
+                                color: current ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.16)) : win.wash(0.08)
                                 Label {
                                     anchors.centerIn: parent
                                     text: backend.columnName(index)
                                     font.pixelSize: 12
                                     font.bold: true
-                                    color: index === backend.currentColumn ? theme.accentForeground : theme.foreground
+                                    color: current ? theme.accentForeground : theme.foreground
                                 }
                             }
                         }
@@ -445,9 +463,13 @@ ApplicationWindow {
                             required property bool fault
 
                             readonly property bool selected: row === backend.currentRow && column === backend.currentColumn
+                            readonly property bool inSelection: row >= Math.min(backend.anchorRow, backend.currentRow)
+                                    && row <= Math.max(backend.anchorRow, backend.currentRow)
+                                    && column >= Math.min(backend.anchorColumn, backend.currentColumn)
+                                    && column <= Math.max(backend.anchorColumn, backend.currentColumn)
                             readonly property bool editingThis: selected && backend.editing
 
-                            color: selected ? theme.accent : theme.background
+                            color: selected ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.18)) : theme.background
 
                             Label {
                                 anchors.fill: parent
@@ -478,9 +500,12 @@ ApplicationWindow {
 
                             MouseArea {
                                 anchors.fill: parent
-                                onClicked: {
+                                onClicked: function(mouse) {
                                     win.commitPending()
-                                    backend.setCurrent(row, column)
+                                    if (mouse.modifiers & Qt.ShiftModifier)
+                                        backend.extendTo(row, column)
+                                    else
+                                        backend.setCurrent(row, column)
                                     keys.forceActiveFocus()
                                 }
                                 onDoubleClicked: win.editCurrent()
@@ -522,6 +547,8 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 22
+        width: Math.min(564, win.width - 48)
+        height: Math.min(helpColumn.implicitHeight + 48, win.height - 48)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         enter: Transition {}
         exit: Transition {}
@@ -534,15 +561,14 @@ ApplicationWindow {
         }
 
         contentItem: Flickable {
-            implicitWidth: 520
-            implicitHeight: Math.min(helpColumn.implicitHeight, win.height - 96)
-            contentHeight: helpColumn.implicitHeight
             clip: true
+            contentWidth: width
+            contentHeight: helpColumn.implicitHeight
             flickableDirection: Flickable.VerticalFlick
 
             ColumnLayout {
                 id: helpColumn
-                width: 520
+                width: help.availableWidth
                 spacing: 8
                 LayoutMirroring.enabled: win.rightToLeft
                 LayoutMirroring.childrenInherit: true
@@ -558,13 +584,20 @@ ApplicationWindow {
                 Repeater {
                     model: [
                         { keys: "↑ ↓ ← →", action: qsTr("Move between cells") },
+                        { keys: "Shift+↑ ↓ ← →", action: qsTr("Extend the selection") },
                         { keys: "Enter", action: qsTr("Move down") },
                         { keys: "Shift+Enter", action: qsTr("Move up") },
                         { keys: "Tab", action: qsTr("Move right") },
                         { keys: "Shift+Tab", action: qsTr("Move left") },
                         { keys: "Space", action: qsTr("Edit the cell") },
                         { keys: "F2", action: qsTr("Edit the cell") },
-                        { keys: "Delete", action: qsTr("Clear the cell") },
+                        { keys: "Delete", action: qsTr("Clear the selection") },
+                        { keys: "Ctrl+D", action: qsTr("Fill down") },
+                        { keys: "Ctrl+R", action: qsTr("Fill right") },
+                        { keys: "Ctrl+Shift+=", action: qsTr("Insert a row") },
+                        { keys: "Ctrl+-", action: qsTr("Delete the selected rows") },
+                        { keys: "Ctrl+Alt+=", action: qsTr("Insert a column") },
+                        { keys: "Ctrl+Alt+-", action: qsTr("Delete the selected columns") },
                         { keys: "Escape", action: qsTr("Cancel editing") },
                         { keys: "Ctrl+Z", action: qsTr("Undo") },
                         { keys: "Ctrl+Shift+Z", action: qsTr("Redo") },

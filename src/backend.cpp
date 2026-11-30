@@ -158,6 +158,8 @@ QString Backend::status() const {
     if (m_notice == Notice::Opened)
         return tr("Opened %1").arg(m_noticeArg);
     const QString raw = rawText();
+    if (selectionCount() > 1)
+        return tr("%Ln cells", "", selectionCount());
     if (raw.startsWith('=') && !value.display(QLocale()).isEmpty())
         return tr("%1 is %2").arg(address(), value.display(QLocale()));
     return tr("Ready");
@@ -179,15 +181,19 @@ QUrl Backend::suggestedSaveUrl() const {
     return QUrl::fromLocalFile(QDir(folder).filePath(tr("Untitled") + QStringLiteral(".omasheet")));
 }
 
-void Backend::setCurrent(int row, int column) {
+void Backend::place(int row, int column, bool keepAnchor) {
     row = qBound(0, row, kMaxRows - 1);
     column = qBound(0, column, kMaxColumns - 1);
     ensureSize(qMax(kMinRows, row + (row >= m_rows - 1 ? 8 : 1)),
                qMax(kMinColumns, column + (column >= m_columns - 1 ? 4 : 1)));
     row = qMin(row, m_rows - 1);
     column = qMin(column, m_columns - 1);
-    if (row == m_currentRow && column == m_currentColumn)
+    const int anchorRow = keepAnchor ? m_anchorRow : row;
+    const int anchorColumn = keepAnchor ? m_anchorColumn : column;
+    if (row == m_currentRow && column == m_currentColumn && anchorRow == m_anchorRow && anchorColumn == m_anchorColumn)
         return;
+    m_anchorRow = anchorRow;
+    m_anchorColumn = anchorColumn;
     m_currentRow = row;
     m_currentColumn = column;
     if (m_notice != Notice::None)
@@ -195,8 +201,30 @@ void Backend::setCurrent(int row, int column) {
     touchCurrent();
 }
 
+void Backend::setCurrent(int row, int column) {
+    place(row, column, false);
+}
+
 void Backend::move(int dRow, int dColumn) {
     setCurrent(m_currentRow + dRow, m_currentColumn + dColumn);
+}
+
+void Backend::extend(int dRow, int dColumn) {
+    place(m_currentRow + dRow, m_currentColumn + dColumn, true);
+}
+
+void Backend::extendTo(int row, int column) {
+    place(row, column, true);
+}
+
+Backend::Box Backend::selection() const {
+    return {qMin(m_anchorRow, m_currentRow), qMax(m_anchorRow, m_currentRow), qMin(m_anchorColumn, m_currentColumn),
+            qMax(m_anchorColumn, m_currentColumn)};
+}
+
+int Backend::selectionCount() const {
+    const Box box = selection();
+    return (box.bottom - box.top + 1) * (box.right - box.left + 1);
 }
 
 void Backend::setEditing(bool editing) {
@@ -214,7 +242,16 @@ void Backend::commit(const QString &text) {
 
 void Backend::clearCurrent() {
     setEditing(false);
-    setCell(m_currentRow, m_currentColumn, {});
+    const Box box = selection();
+    QVector<Change> changes;
+    for (int row = box.top; row <= box.bottom; ++row) {
+        for (int column = box.left; column <= box.right; ++column) {
+            const QString before = rawAt(row, column);
+            if (!before.isEmpty())
+                changes.append({row, column, before, {}});
+        }
+    }
+    commitChanges(std::move(changes));
 }
 
 void Backend::setCell(int row, int column, const QString &text) {
@@ -261,8 +298,48 @@ void Backend::redo() {
 }
 
 void Backend::copy() {
-    if (auto *clipboard = QGuiApplication::clipboard())
-        clipboard->setText(rawText());
+    if (!QGuiApplication::clipboard())
+        return;
+    const Box box = selection();
+    QString text;
+    for (int row = box.top; row <= box.bottom; ++row) {
+        if (row != box.top)
+            text += '\n';
+        for (int column = box.left; column <= box.right; ++column) {
+            if (column != box.left)
+                text += '\t';
+            text += rawAt(row, column);
+        }
+    }
+    QGuiApplication::clipboard()->setText(text);
+}
+
+void Backend::fillDown() {
+    fill(true);
+}
+
+void Backend::fillRight() {
+    fill(false);
+}
+
+void Backend::insertRows() {
+    shiftGrid(true, selection().top, selection().bottom - selection().top + 1, false);
+}
+
+void Backend::deleteRows() {
+    const Box box = selection();
+    if (shiftGrid(true, box.top, box.bottom - box.top + 1, true))
+        place(qMin(box.top, m_rows - 1), m_currentColumn, false);
+}
+
+void Backend::insertColumns() {
+    shiftGrid(false, selection().left, selection().right - selection().left + 1, false);
+}
+
+void Backend::deleteColumns() {
+    const Box box = selection();
+    if (shiftGrid(false, box.left, box.right - box.left + 1, true))
+        place(m_currentRow, qMin(box.left, m_columns - 1), false);
 }
 
 void Backend::cut() {
@@ -508,6 +585,124 @@ SheetValue Backend::valueAt(int row, int column, QSet<quint64> &visiting) const 
     return value;
 }
 
+void Backend::commitChanges(QVector<Change> changes) {
+    QVector<Change> kept;
+    kept.reserve(changes.size());
+    for (const Change &change : changes) {
+        if (change.row < 0 || change.column < 0 || change.row >= kMaxRows || change.column >= kMaxColumns)
+            continue;
+        if (change.before != change.after)
+            kept.append(change);
+    }
+    if (kept.isEmpty())
+        return;
+    int maxRow = m_rows;
+    int maxColumn = m_columns;
+    for (const Change &change : kept) {
+        maxRow = qMax(maxRow, change.row + 1);
+        maxColumn = qMax(maxColumn, change.column + 1);
+    }
+    ensureSize(maxRow, maxColumn);
+    push(kept);
+    for (const Change &change : kept)
+        writeCell(change.row, change.column, change.after);
+    if (m_notice != Notice::None)
+        setNotice(Notice::None);
+    refreshDirty();
+    emit dataChanged(index(0, 0), index(m_rows - 1, m_columns - 1));
+    touchCurrent();
+    emit historyChanged();
+}
+
+void Backend::replaceCells(const QHash<quint64, QString> &next) {
+    QSet<quint64> ids;
+    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it)
+        ids.insert(it.key());
+    for (auto it = next.cbegin(); it != next.cend(); ++it)
+        ids.insert(it.key());
+    QVector<Change> changes;
+    for (quint64 id : ids) {
+        const QString before = m_cells.value(id);
+        const QString after = next.value(id);
+        if (before != after)
+            changes.append({rowOf(id), columnOf(id), before, after});
+    }
+    commitChanges(std::move(changes));
+}
+
+bool Backend::shiftGrid(bool rows, int at, int count, bool remove) {
+    if (count < 1 || at < 0)
+        return false;
+    QHash<quint64, QString> next;
+    for (auto it = m_cells.cbegin(); it != m_cells.cend(); ++it) {
+        int row = rowOf(it.key());
+        int column = columnOf(it.key());
+        const int index = rows ? row : column;
+        if (remove && index >= at && index < at + count)
+            continue;
+        const QString text = remove ? shiftReferencesForDelete(it.value(), rows, at, count)
+                                    : shiftReferencesForInsert(it.value(), rows, at, count);
+        if (!remove && index >= at) {
+            if (rows)
+                row += count;
+            else
+                column += count;
+        } else if (remove && index >= at + count) {
+            if (rows)
+                row -= count;
+            else
+                column -= count;
+        }
+        if (row >= kMaxRows || column >= kMaxColumns) {
+            report(tr("That would push cells off the sheet"));
+            return false;
+        }
+        if (!text.isEmpty())
+            next.insert(key(row, column), text);
+    }
+    replaceCells(next);
+    return true;
+}
+
+void Backend::fill(bool down) {
+    const Box box = selection();
+    int sourceRow = box.top;
+    int sourceColumn = box.left;
+    int destTop = box.top;
+    int destBottom = box.bottom;
+    int destLeft = box.left;
+    int destRight = box.right;
+    if (down) {
+        if (box.top == box.bottom) {
+            if (box.top == 0)
+                return;
+            sourceRow = box.top - 1;
+            destTop = box.top;
+        } else {
+            destTop = box.top + 1;
+        }
+    } else if (box.left == box.right) {
+        if (box.left == 0)
+            return;
+        sourceColumn = box.left - 1;
+        destLeft = box.left;
+    } else {
+        destLeft = box.left + 1;
+    }
+    QVector<Change> changes;
+    for (int row = destTop; row <= destBottom; ++row) {
+        for (int column = destLeft; column <= destRight; ++column) {
+            const int fromRow = down ? sourceRow : row;
+            const int fromColumn = down ? column : sourceColumn;
+            const QString adjusted = shiftReferences(rawAt(fromRow, fromColumn), row - fromRow, column - fromColumn);
+            const QString before = rawAt(row, column);
+            if (before != adjusted)
+                changes.append({row, column, before, adjusted});
+        }
+    }
+    commitChanges(std::move(changes));
+}
+
 void Backend::ensureSize(int rows, int columns) {
     rows = qBound(kMinRows, rows, kMaxRows);
     columns = qBound(kMinColumns, columns, kMaxColumns);
@@ -660,6 +855,8 @@ void Backend::resetSheet() {
     m_columns = kMinColumns;
     m_currentRow = 0;
     m_currentColumn = 0;
+    m_anchorRow = 0;
+    m_anchorColumn = 0;
     m_editing = false;
     m_notice = Notice::None;
     m_noticeArg.clear();

@@ -15,6 +15,8 @@ class Backend : public QAbstractTableModel {
     Q_OBJECT
     Q_PROPERTY(int currentRow READ currentRow NOTIFY currentChanged)
     Q_PROPERTY(int currentColumn READ currentColumn NOTIFY currentChanged)
+    Q_PROPERTY(int anchorRow READ anchorRow NOTIFY currentChanged)
+    Q_PROPERTY(int anchorColumn READ anchorColumn NOTIFY currentChanged)
     Q_PROPERTY(QString address READ address NOTIFY currentChanged)
     Q_PROPERTY(QString rawText READ rawText NOTIFY rawTextChanged)
     Q_PROPERTY(QString displayText READ displayText NOTIFY displayTextChanged)
@@ -41,6 +43,8 @@ public:
 
     int currentRow() const { return m_currentRow; }
     int currentColumn() const { return m_currentColumn; }
+    int anchorRow() const { return m_anchorRow; }
+    int anchorColumn() const { return m_anchorColumn; }
     QString address() const;
     QString rawText() const;
     QString displayText() const;
@@ -58,9 +62,17 @@ public:
     Q_INVOKABLE QString columnName(int column) const { return ::columnName(column); }
     Q_INVOKABLE void setCurrent(int row, int column);
     Q_INVOKABLE void move(int dRow, int dColumn);
+    Q_INVOKABLE void extend(int dRow, int dColumn);
+    Q_INVOKABLE void extendTo(int row, int column);
     Q_INVOKABLE void setEditing(bool editing);
     Q_INVOKABLE void commit(const QString &text);
     Q_INVOKABLE void clearCurrent();
+    Q_INVOKABLE void fillDown();
+    Q_INVOKABLE void fillRight();
+    Q_INVOKABLE void insertRows();
+    Q_INVOKABLE void deleteRows();
+    Q_INVOKABLE void insertColumns();
+    Q_INVOKABLE void deleteColumns();
     Q_INVOKABLE void setCell(int row, int column, const QString &text);
     Q_INVOKABLE QString cellRaw(int row, int column) const;
     Q_INVOKABLE QString cellDisplay(int row, int column) const;
@@ -108,6 +120,12 @@ private:
     struct Step {
         QVector<Change> changes;
     };
+    struct Box {
+        int top = 0;
+        int bottom = 0;
+        int left = 0;
+        int right = 0;
+    };
 
     static quint64 key(int row, int column);
     static int rowOf(quint64 key);
@@ -117,6 +135,13 @@ private:
     SheetValue valueAt(int row, int column) const;
     SheetValue valueAt(int row, int column, QSet<quint64> &visiting) const;
     void ensureSize(int rows, int columns);
+    void place(int row, int column, bool keepAnchor);
+    Box selection() const;
+    int selectionCount() const;
+    void commitChanges(QVector<Change> changes);
+    void replaceCells(const QHash<quint64, QString> &next);
+    bool shiftGrid(bool rows, int at, int count, bool remove);
+    void fill(bool down);
     void apply(const QVector<Change> &changes, bool reverse);
     void push(const QVector<Change> &changes);
     void writeCell(int row, int column, const QString &text);
@@ -134,6 +159,8 @@ private:
     int m_columns = 12;
     int m_currentRow = 0;
     int m_currentColumn = 0;
+    int m_anchorRow = 0;
+    int m_anchorColumn = 0;
     bool m_editing = false;
     bool m_dirty = false;
     QString m_path;

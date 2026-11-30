@@ -295,6 +295,64 @@ private slots:
         QCOMPARE(loaded.cellDisplay(0, 1), QLocale().toString(4));
     }
 
+    void selectionFillsAndClearsAsOneUndo() {
+        QLocale::setDefault(QLocale::C);
+        Backend sheet;
+        sheet.setCell(0, 0, "=B1+1");
+        sheet.setCell(0, 1, "2");
+        sheet.setCurrent(0, 0);
+        sheet.extend(2, 0);
+        sheet.fillDown();
+        QCOMPARE(sheet.cellRaw(1, 0), "=B2+1");
+        QCOMPARE(sheet.cellRaw(2, 0), "=B3+1");
+        QCOMPARE(sheet.cellDisplay(1, 0), "1");
+
+        sheet.setCell(0, 0, "=$B$1");
+        sheet.setCurrent(0, 0);
+        sheet.extend(1, 0);
+        sheet.fillDown();
+        QCOMPARE(sheet.cellRaw(1, 0), "=$B$1");
+
+        sheet.setCell(0, 0, "=\"A1\"");
+        sheet.setCurrent(0, 0);
+        sheet.extend(1, 0);
+        sheet.fillDown();
+        QCOMPARE(sheet.cellRaw(1, 0), "=\"A1\"");
+
+        sheet.setCurrent(0, 0);
+        sheet.extend(0, 1);
+        sheet.clearCurrent();
+        QVERIFY(sheet.cellRaw(0, 0).isEmpty());
+        QVERIFY(sheet.cellRaw(0, 1).isEmpty());
+        sheet.undo();
+        QCOMPARE(sheet.cellRaw(0, 0), "=\"A1\"");
+        QCOMPARE(sheet.cellRaw(0, 1), "2");
+    }
+
+    void insertAndDeleteRowsMoveFormulas() {
+        Backend sheet;
+        sheet.setCell(1, 0, "9");
+        sheet.setCell(2, 0, "=$A$2");
+        sheet.setCurrent(1, 0);
+        sheet.insertRows();
+        QCOMPARE(sheet.cellRaw(1, 0), "");
+        QCOMPARE(sheet.cellRaw(2, 0), "9");
+        QCOMPARE(sheet.cellRaw(3, 0), "=$A$3");
+        sheet.undo();
+        QCOMPARE(sheet.cellRaw(1, 0), "9");
+        QCOMPARE(sheet.cellRaw(2, 0), "=$A$2");
+
+        sheet.setCell(0, 0, "1");
+        sheet.setCell(1, 0, "=A1");
+        sheet.setCurrent(0, 0);
+        sheet.deleteRows();
+        QCOMPARE(sheet.cellRaw(0, 0), "=#REF!");
+        QCOMPARE(sheet.cellDisplay(0, 0), "#REF!");
+        sheet.undo();
+        QCOMPARE(sheet.cellRaw(0, 0), "1");
+        QCOMPARE(sheet.cellRaw(1, 0), "=A1");
+    }
+
     void pasteFillsABlockAsOneUndo() {
         Backend sheet;
         QGuiApplication::clipboard()->setText("1\t2\n3\t4\n");
@@ -571,6 +629,12 @@ private slots:
         QTRY_VERIFY(!confirm->property("visible").toBool());
         QCOMPARE(backend.cellRaw(2, 0), "=SUM(A1:A2)");
         QVERIFY(backend.dirty());
+
+        backend.setCurrent(0, 0);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
+        auto *status = item(window->contentItem(), "status");
+        QVERIFY(status);
+        QCOMPARE(status->property("text").toString(), "2 cells");
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

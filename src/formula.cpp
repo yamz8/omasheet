@@ -225,9 +225,25 @@ private:
             e.number = n;
             return e;
         }
+        if (c == '#')
+            return parseErrorToken();
         if (c.isLetter() || c == '$')
             return parseName();
         return broken(QStringLiteral("#VALUE!"));
+    }
+
+    // #REF! and the other formula tokens are values, so a deleted cell can sit
+    // inside a larger formula and still evaluate.
+    Expr parseErrorToken() {
+        const int start = i;
+        if (i < s.size() && s.at(i) == '#')
+            ++i;
+        while (i < s.size() && (s.at(i).isLetter() || s.at(i) == '/' || s.at(i) == '!' || s.at(i) == '?'))
+            ++i;
+        const QString code = s.mid(start, i - start).toUpper();
+        if (!code.startsWith('#') || !(code.endsWith('!') || code.endsWith('?')))
+            return broken(QStringLiteral("#VALUE!"));
+        return errExpr(code);
     }
 
     Expr parseString() {
@@ -887,6 +903,128 @@ SheetValue evaluateLiteral(const QString &raw, const QLocale &locale) {
     if (wholeNumber(trimmed, locale, &n) || wholeNumber(trimmed, QLocale::c(), &n))
         return SheetValue::fromNumber(n);
     return SheetValue::fromText(raw);
+}
+
+namespace {
+
+QString formatRef(int row, int column, bool absRow, bool absColumn) {
+    QString text;
+    if (absColumn)
+        text += '$';
+    text += columnName(column);
+    if (absRow)
+        text += '$';
+    text += QString::number(row + 1);
+    return text;
+}
+
+// Walks a formula and rewrites cell references, leaving quoted text alone.
+QString rewriteReferences(const QString &raw, const std::function<QString(const QString &, int, int, bool, bool)> &rewrite) {
+    if (!raw.startsWith('='))
+        return raw;
+    QString out;
+    for (int i = 0; i < raw.size();) {
+        if (raw.at(i) == '"') {
+            const int start = i++;
+            while (i < raw.size()) {
+                if (raw.at(i) == '"') {
+                    ++i;
+                    if (i < raw.size() && raw.at(i) == '"') {
+                        ++i;
+                        continue;
+                    }
+                    break;
+                }
+                ++i;
+            }
+            out += raw.mid(start, i - start);
+            continue;
+        }
+        if (raw.at(i) == '$' || raw.at(i).isLetter()) {
+            const int start = i;
+            bool absColumn = false;
+            if (raw.at(i) == '$') {
+                absColumn = true;
+                ++i;
+            }
+            const int letters = i;
+            while (i < raw.size() && raw.at(i).isLetter())
+                ++i;
+            if (i == letters) {
+                out += raw.mid(start, i - start);
+                continue;
+            }
+            bool absRow = false;
+            if (i < raw.size() && raw.at(i) == '$') {
+                absRow = true;
+                ++i;
+            }
+            const int digits = i;
+            while (i < raw.size() && raw.at(i).isDigit())
+                ++i;
+            if (i == digits) {
+                out += raw.mid(start, i - start);
+                continue;
+            }
+            int row = 0;
+            int column = 0;
+            if (!parseAddress(raw.mid(start, i - start), &row, &column)) {
+                out += raw.mid(start, i - start);
+                continue;
+            }
+            out += rewrite(raw.mid(start, i - start), row, column, absRow, absColumn);
+            continue;
+        }
+        out += raw.at(i++);
+    }
+    return out;
+}
+
+QString moved(int row, int column, bool absRow, bool absColumn, int dRow, int dColumn, const QString &original) {
+    const int nextRow = absRow ? row : row + dRow;
+    const int nextColumn = absColumn ? column : column + dColumn;
+    if (nextRow < 0 || nextColumn < 0)
+        return QStringLiteral("#REF!");
+    if (nextRow == row && nextColumn == column)
+        return original;
+    return formatRef(nextRow, nextColumn, absRow, absColumn);
+}
+
+} // namespace
+
+QString shiftReferences(const QString &raw, int dRow, int dColumn) {
+    if (dRow == 0 && dColumn == 0)
+        return raw;
+    return rewriteReferences(raw, [&](const QString &text, int row, int column, bool absRow, bool absColumn) {
+        return moved(row, column, absRow, absColumn, dRow, dColumn, text);
+    });
+}
+
+QString shiftReferencesForInsert(const QString &raw, bool rows, int at, int count) {
+    return rewriteReferences(raw, [&](const QString &text, int row, int column, bool absRow, bool absColumn) {
+        const int index = rows ? row : column;
+        if (index < at)
+            return text;
+        const int nextRow = row + (rows ? count : 0);
+        const int nextColumn = column + (rows ? 0 : count);
+        return formatRef(nextRow, nextColumn, absRow, absColumn);
+    });
+}
+
+QString shiftReferencesForDelete(const QString &raw, bool rows, int at, int count) {
+    return rewriteReferences(raw, [&](const QString &text, int row, int column, bool absRow, bool absColumn) {
+        const int index = rows ? row : column;
+        if (index >= at && index < at + count)
+            return QStringLiteral("#REF!");
+        if (index < at)
+            return text;
+        // Drop the absolute lock for the delta math, then put the original lock back.
+        const int nextRow = row - (rows ? count : 0);
+        const int nextColumn = column - (rows ? 0 : count);
+        if (nextRow < 0 || nextColumn < 0)
+            return QStringLiteral("#REF!");
+        return formatRef(nextRow, nextColumn, absRow, absColumn);
+    });
 }
 
 SheetValue evaluateFormula(const QString &formula, const CellLookup &cell, const QLocale &locale) {
