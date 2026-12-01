@@ -29,6 +29,9 @@ struct SheetValue {
 // refers back to a cell already on the stack, so evaluation itself stays free
 // of the grid.
 using CellLookup = std::function<SheetValue(int row, int column)>;
+// A reference such as Sheet2!A1 or 'My Costs'!A1. The sheet name is as written,
+// without quotes. An unknown sheet is the caller's #REF!.
+using SheetLookup = std::function<SheetValue(const QString &sheet, int row, int column)>;
 
 // A leading "=" is a formula. Anything else is text, or a number in the locale
 // (and in the C locale, so a file written with "." still opens). A leading
@@ -37,7 +40,8 @@ SheetValue evaluateLiteral(const QString &raw, const QLocale &locale = QLocale()
 
 // Evaluates the formula, including the leading "=". A range bigger than the
 // cap is #NUM! rather than a loop over a million empty cells.
-SheetValue evaluateFormula(const QString &formula, const CellLookup &cell, const QLocale &locale = QLocale());
+SheetValue evaluateFormula(const QString &formula, const CellLookup &cell, const QLocale &locale = QLocale(),
+                           const SheetLookup &otherSheet = {});
 
 // 0 is A, 26 is AA. parseAddress accepts "A1" and "$A$1".
 QString columnName(int column);
@@ -53,3 +57,6 @@ QString shiftReferences(const QString &raw, int dRow, int dColumn);
 // becomes #REF!.
 QString shiftReferencesForInsert(const QString &raw, bool rows, int at, int count);
 QString shiftReferencesForDelete(const QString &raw, bool rows, int at, int count);
+
+// Rewrites Sheet!A1 and 'Old name'!A1 after a sheet is renamed. Other text stays.
+QString renameSheetReferences(const QString &raw, const QString &from, const QString &to);

@@ -35,6 +35,7 @@ class Backend : public QAbstractTableModel {
     Q_PROPERTY(int activeSheet READ activeSheet NOTIFY sheetsChanged)
     Q_PROPERTY(int viewEpoch READ viewEpoch NOTIFY viewChanged)
     Q_PROPERTY(int freezeRows READ freezeRows NOTIFY viewChanged)
+    Q_PROPERTY(int freezeColumns READ freezeColumns NOTIFY viewChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(QUrl suggestedSaveUrl READ suggestedSaveUrl NOTIFY fileChanged)
@@ -70,6 +71,7 @@ public:
     int activeSheet() const { return m_book.active; }
     int viewEpoch() const { return m_viewEpoch; }
     int freezeRows() const;
+    int freezeColumns() const;
 
     Q_INVOKABLE QString columnName(int column) const { return ::columnName(column); }
     Q_INVOKABLE void setCurrent(int row, int column);
@@ -94,6 +96,12 @@ public:
     Q_INVOKABLE int gridWidth() const;
     Q_INVOKABLE void setColumnWidth(int column, int width);
     Q_INVOKABLE void setFreezeRows(int rows);
+    Q_INVOKABLE void toggleFreeze();
+    Q_INVOKABLE void formatSelection(const QString &format);
+    Q_INVOKABLE bool renameSheet(const QString &name);
+    Q_INVOKABLE bool deleteSheet();
+    Q_INVOKABLE bool sheetIsEmpty() const;
+    Q_INVOKABLE bool findNext(const QString &query, bool forward);
     Q_INVOKABLE void setCellFormat(int row, int column, const QString &format);
     Q_INVOKABLE QString cellFormat(int row, int column) const;
     Q_INVOKABLE void setCellExtra(int row, int column, const QString &key, const QString &value);
@@ -136,7 +144,7 @@ signals:
 
 private:
     enum Role { RawRole = Qt::UserRole + 1, NumericRole, FaultRole };
-    enum class Notice { None, Saved, Opened, Failed };
+    enum class Notice { None, Saved, Opened, Failed, Info };
 
     struct Change {
         int row = 0;
@@ -167,7 +175,8 @@ private:
 
     QString rawAt(int row, int column) const;
     SheetValue valueAt(int row, int column) const;
-    SheetValue valueAt(int row, int column, QSet<quint64> &visiting) const;
+    SheetValue valueOn(int sheet, int row, int column, QSet<QString> &visiting) const;
+    int sheetIndex(const QString &name) const;
     void ensureSize(int rows, int columns);
     void place(int row, int column, bool keepAnchor);
     void selectSpan(int anchorRow, int anchorColumn, int row, int column);
@@ -216,7 +225,7 @@ private:
     Workbook m_book;
     Workbook m_savedBook;
     int m_viewEpoch = 0;
-    mutable QHash<quint64, SheetValue> m_cache;
+    mutable QHash<QString, SheetValue> m_cache;
     QVector<Step> m_undo;
     QVector<Step> m_redo;
 

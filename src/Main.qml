@@ -19,10 +19,22 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool keysTaken: formula.activeFocus || help.opened || confirm.opened
+    readonly property bool keysTaken: formula.activeFocus || help.opened || confirm.opened || findField.activeFocus
+            || formatPopup.opened || deleteSheet.opened || renamingSheet >= 0
     readonly property int cellW: 112
     readonly property int cellH: 30
     readonly property int headW: 52
+    readonly property int frozenH: backend.freezeRows * cellH
+    readonly property int frozenW: {
+        const epoch = backend.viewEpoch
+        let width = 0
+        const count = Math.min(backend.freezeColumns, backend.gridColumns)
+        for (let column = 0; column < count; ++column)
+            width += backend.columnWidth(column)
+        return epoch >= 0 ? width : 0
+    }
+    property bool finding: false
+    property int renamingSheet: -1
     property string pendingAction: ""
     property bool waitingForSave: false
     property bool discardConfirmed: false
@@ -79,10 +91,58 @@ ApplicationWindow {
         keys.forceActiveFocus()
     }
 
+    function openFind() {
+        finding = true
+        Qt.callLater(function() {
+            findField.forceActiveFocus()
+            findField.selectAll()
+        })
+    }
+
+    function closeFind() {
+        finding = false
+        keys.forceActiveFocus()
+    }
+
+    function startRename() {
+        renamingSheet = backend.activeSheet
+    }
+
+    function finishRename(text) {
+        if (backend.renameSheet(text))
+            renamingSheet = -1
+    }
+
+    function requestDeleteSheet() {
+        if (backend.sheetNames.length < 2 || backend.sheetIsEmpty()) {
+            backend.deleteSheet()
+            return
+        }
+        deleteSheet.open()
+    }
+
+    function applyFormat(code) {
+        backend.formatSelection(code)
+        formatPopup.close()
+        keys.forceActiveFocus()
+    }
+
     function reveal() {
         if (table.width < 40 || table.columns <= backend.currentColumn || table.rows <= backend.currentRow)
             return
+        if (backend.currentRow === 0 && backend.currentColumn === 0) {
+            table.contentX = 0
+            table.contentY = 0
+            return
+        }
         table.positionViewAtCell(Qt.point(backend.currentColumn, backend.currentRow), TableView.Contain)
+        // A pinned strip covers the top of the grid. Keep the current cell below it.
+        const cover = backend.freezeRows * win.cellH
+        if (cover > 0 && backend.currentRow >= backend.freezeRows)
+            Qt.callLater(function() {
+                if (table.contentY < cover && backend.currentRow >= backend.freezeRows)
+                    table.contentY = Math.min(table.contentY, cover)
+            })
     }
 
     function request(action) {
@@ -189,6 +249,16 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Q"; enabled: !confirm.opened; onActivated: win.request("quit") }
     Shortcut { sequence: "Ctrl+Home"; enabled: !win.keysTaken; onActivated: backend.setCurrent(0, 0) }
     Shortcut { sequence: "Ctrl+A"; enabled: !win.keysTaken; onActivated: backend.selectAll() }
+    Shortcut { sequence: "Ctrl+F"; enabled: !confirm.opened && !formatPopup.opened; onActivated: win.openFind() }
+    Shortcut { sequence: "Ctrl+Shift+F"; enabled: !win.keysTaken; onActivated: backend.toggleFreeze() }
+    Shortcut { sequence: "Ctrl+1"; enabled: !win.keysTaken; onActivated: formatPopup.open() }
+    Shortcut { sequence: "Ctrl+Alt+R"; enabled: !win.keysTaken; onActivated: win.startRename() }
+    Shortcut { sequence: "Ctrl+Alt+W"; enabled: !win.keysTaken; onActivated: win.requestDeleteSheet() }
+    Shortcut { sequence: "1"; enabled: formatPopup.opened; onActivated: win.applyFormat("general") }
+    Shortcut { sequence: "2"; enabled: formatPopup.opened; onActivated: win.applyFormat("currency") }
+    Shortcut { sequence: "3"; enabled: formatPopup.opened; onActivated: win.applyFormat("percent") }
+    Shortcut { sequence: "4"; enabled: formatPopup.opened; onActivated: win.applyFormat("date") }
+    Shortcut { sequence: "5"; enabled: formatPopup.opened; onActivated: win.applyFormat("text") }
     Shortcut { sequence: "Ctrl+T"; enabled: !win.keysTaken; onActivated: backend.addSheet() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + 1) % backend.sheetNames.length) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + backend.sheetNames.length - 1) % backend.sheetNames.length) }
@@ -202,6 +272,8 @@ ApplicationWindow {
     Shortcut { sequence: win.marked(qsTr("&Discard")); enabled: confirm.opened; onActivated: win.choose("discard") }
     Shortcut { sequence: "Alt+" + win.marked(qsTr("&Discard")); enabled: confirm.opened; onActivated: win.choose("discard") }
     Shortcut { sequence: win.marked(qsTr("&Cancel")); enabled: confirm.opened; onActivated: win.choose("cancel") }
+    Shortcut { sequence: win.marked(qsTr("&Delete")); enabled: deleteSheet.opened; onActivated: { backend.deleteSheet(); deleteSheet.close() } }
+    Shortcut { sequence: win.marked(qsTr("&Cancel")); enabled: deleteSheet.opened; onActivated: deleteSheet.close() }
     Shortcut { sequence: "Alt+" + win.marked(qsTr("&Cancel")); enabled: confirm.opened; onActivated: win.choose("cancel") }
 
     Connections {
@@ -214,6 +286,12 @@ ApplicationWindow {
         function onRawTextChanged() {
             if (!backend.editing && !formula.activeFocus)
                 formula.text = backend.rawText
+        }
+        function onViewChanged() {
+            table.forceLayout()
+            frozenTop.forceLayout()
+            frozenSide.forceLayout()
+            frozenCorner.forceLayout()
         }
     }
 
@@ -348,6 +426,36 @@ ApplicationWindow {
             }
             }
 
+            Rectangle {
+                visible: win.finding
+                Layout.fillWidth: true
+                Layout.preferredHeight: win.finding ? 40 : 0
+                color: win.wash(0.05)
+                TextField {
+                    id: findField
+                    objectName: "findField"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    placeholderText: qsTr("Find")
+                    font.pixelSize: 14
+                    color: theme.foreground
+                    Material.accent: theme.accent
+                    Material.foreground: theme.foreground
+                    Keys.onEscapePressed: function(event) { win.closeFind(); event.accepted = true }
+                    Keys.onReturnPressed: function(event) {
+                        backend.findNext(text, !(event.modifiers & Qt.ShiftModifier))
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: function(event) {
+                        backend.findNext(text, !(event.modifiers & Qt.ShiftModifier))
+                        event.accepted = true
+                    }
+                }
+            }
+
             // The table is anchored, not a layout child. A TableView's implicit
             // width is its content, and a layout then gives it that width and
             // pushes the columns off the window.
@@ -378,6 +486,47 @@ ApplicationWindow {
                                 win.commitPending()
                                 backend.selectAll()
                                 keys.forceActiveFocus()
+                            }
+                        }
+                    }
+
+                    Column {
+                        visible: backend.freezeRows > 0
+                        z: 3
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.topMargin: win.cellH
+                        Repeater {
+                            model: backend.freezeRows
+                            delegate: Rectangle {
+                                required property int index
+                                width: win.headW
+                                height: win.cellH
+                                readonly property bool current: index === backend.currentRow
+                                color: current ? theme.accent : theme.background
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: index + 1
+                                    font.pixelSize: 12
+                                    color: current ? theme.accentForeground : theme.foreground
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        win.commitPending()
+                                        backend.selectRow(index)
+                                        keys.forceActiveFocus()
+                                    }
+                                }
+                                Rectangle {
+                                    visible: index === backend.freezeRows - 1
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 2
+                                    color: theme.accent
+                                }
                             }
                         }
                     }
@@ -442,6 +591,7 @@ ApplicationWindow {
                             model: backend.gridColumns
                             delegate: Rectangle {
                                 required property int index
+                                objectName: index === 0 ? "colHead0" : ""
                                 readonly property int epoch: backend.viewEpoch
                                 width: epoch >= 0 ? backend.columnWidth(index) : win.cellW
                                 height: win.cellH
@@ -465,8 +615,83 @@ ApplicationWindow {
                                         keys.forceActiveFocus()
                                     }
                                 }
+                                MouseArea {
+                                    width: 8
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    cursorShape: Qt.SplitHCursor
+                                    preventStealing: true
+                                    property real origin: 0
+                                    property int startWidth: 0
+                                    onPressed: function(mouse) {
+                                        origin = mouse.x
+                                        startWidth = backend.columnWidth(index)
+                                    }
+                                    onPositionChanged: function(mouse) {
+                                        if (pressed)
+                                            backend.setColumnWidth(index, Math.round(startWidth + mouse.x - origin))
+                                    }
+                                }
                             }
                         }
+                    }
+                }
+
+                component GridCell: Rectangle {
+                    required property int row
+                    required property int column
+                    required property string display
+                    required property bool numeric
+                    required property bool fault
+
+                    readonly property bool selected: row === backend.currentRow && column === backend.currentColumn
+                    readonly property bool inSelection: row >= Math.min(backend.anchorRow, backend.currentRow)
+                            && row <= Math.max(backend.anchorRow, backend.currentRow)
+                            && column >= Math.min(backend.anchorColumn, backend.currentColumn)
+                            && column <= Math.max(backend.anchorColumn, backend.currentColumn)
+                    readonly property bool editingThis: selected && backend.editing
+
+                    color: selected ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.18)) : theme.background
+
+                    Label {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: numeric && !editingThis ? Text.AlignRight : Text.AlignLeft
+                        elide: Text.ElideRight
+                        font.pixelSize: 14
+                        color: selected ? theme.accentForeground
+                                        : fault ? (theme.colors.red || "#f7768e")
+                                                : theme.foreground
+                        text: editingThis ? formula.text : display
+                    }
+
+                    Rectangle {
+                        width: 1
+                        height: parent.height
+                        anchors.right: parent.right
+                        color: selected ? theme.accent : win.wash(0.12)
+                    }
+                    Rectangle {
+                        height: 1
+                        width: parent.width
+                        anchors.bottom: parent.bottom
+                        color: selected ? theme.accent : win.wash(0.12)
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: function(mouse) {
+                            win.commitPending()
+                            if (mouse.modifiers & Qt.ShiftModifier)
+                                backend.extendTo(row, column)
+                            else
+                                backend.setCurrent(row, column)
+                            keys.forceActiveFocus()
+                        }
+                        onDoubleClicked: win.editCurrent()
                     }
                 }
 
@@ -481,67 +706,77 @@ ApplicationWindow {
                     implicitHeight: 0
                     clip: true
                     onWidthChanged: if (width > 40) win.reveal()
-                        model: backend
-                        reuseItems: true
-                        columnWidthProvider: function(column) { return backend.viewEpoch >= 0 ? backend.columnWidth(column) : win.cellW }
-                        rowHeightProvider: function(row) { return win.cellH }
-                        delegate: Rectangle {
-                            required property int row
-                            required property int column
-                            required property string display
-                            required property bool numeric
-                            required property bool fault
+                    model: backend
+                    reuseItems: true
+                    columnWidthProvider: function(column) { return backend.viewEpoch >= 0 ? backend.columnWidth(column) : win.cellW }
+                    rowHeightProvider: function(row) { return win.cellH }
+                    delegate: GridCell {}
+                }
 
-                            readonly property bool selected: row === backend.currentRow && column === backend.currentColumn
-                            readonly property bool inSelection: row >= Math.min(backend.anchorRow, backend.currentRow)
-                                    && row <= Math.max(backend.anchorRow, backend.currentRow)
-                                    && column >= Math.min(backend.anchorColumn, backend.currentColumn)
-                                    && column <= Math.max(backend.anchorColumn, backend.currentColumn)
-                            readonly property bool editingThis: selected && backend.editing
-
-                            color: selected ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.18)) : theme.background
-
-                            Label {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                verticalAlignment: Text.AlignVCenter
-                                horizontalAlignment: numeric && !editingThis ? Text.AlignRight : Text.AlignLeft
-                                elide: Text.ElideRight
-                                font.pixelSize: 14
-                                color: selected ? theme.accentForeground
-                                                : fault ? (theme.colors.red || "#f7768e")
-                                                        : theme.foreground
-                                text: editingThis ? formula.text : display
-                            }
-
-                            Rectangle {
-                                width: 1
-                                height: parent.height
-                                anchors.right: parent.right
-                                color: selected ? theme.accent : win.wash(0.12)
-                            }
-                            Rectangle {
-                                height: 1
-                                width: parent.width
-                                anchors.bottom: parent.bottom
-                                color: selected ? theme.accent : win.wash(0.12)
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: function(mouse) {
-                                    win.commitPending()
-                                    if (mouse.modifiers & Qt.ShiftModifier)
-                                        backend.extendTo(row, column)
-                                    else
-                                        backend.setCurrent(row, column)
-                                    keys.forceActiveFocus()
-                                }
-                                onDoubleClicked: win.editCurrent()
-                            }
-                        }
+                // Pinned rows and columns sit on top of the scrolling grid.
+                TableView {
+                    id: frozenTop
+                    visible: backend.freezeRows > 0
+                    z: 2
+                    anchors.left: table.left
+                    anchors.right: table.right
+                    anchors.top: table.top
+                    height: win.frozenH
+                    clip: true
+                    interactive: false
+                    reuseItems: true
+                    syncView: backend.freezeRows > 0 ? table : null
+                    syncDirection: Qt.Horizontal
+                    model: backend
+                    columnWidthProvider: function(column) { return backend.columnWidth(column) }
+                    rowHeightProvider: function(row) { return win.cellH }
+                    delegate: GridCell {}
+                    onContentYChanged: if (contentY !== 0) contentY = 0
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 2
+                        color: theme.accent
                     }
+                }
+                TableView {
+                    id: frozenSide
+                    visible: backend.freezeColumns > 0
+                    z: 2
+                    anchors.left: table.left
+                    anchors.top: table.top
+                    anchors.bottom: table.bottom
+                    width: win.frozenW
+                    clip: true
+                    interactive: false
+                    reuseItems: true
+                    syncView: backend.freezeColumns > 0 ? table : null
+                    syncDirection: Qt.Vertical
+                    model: backend
+                    columnWidthProvider: function(column) { return backend.columnWidth(column) }
+                    rowHeightProvider: function(row) { return win.cellH }
+                    delegate: GridCell {}
+                    onContentXChanged: if (contentX !== 0) contentX = 0
+                }
+                TableView {
+                    id: frozenCorner
+                    visible: backend.freezeRows > 0 && backend.freezeColumns > 0
+                    z: 3
+                    anchors.left: table.left
+                    anchors.top: table.top
+                    width: win.frozenW
+                    height: win.frozenH
+                    clip: true
+                    interactive: false
+                    reuseItems: true
+                    model: backend
+                    columnWidthProvider: function(column) { return backend.columnWidth(column) }
+                    rowHeightProvider: function(row) { return win.cellH }
+                    delegate: GridCell {}
+                    onContentXChanged: if (contentX !== 0) contentX = 0
+                    onContentYChanged: if (contentY !== 0) contentY = 0
+                }
                 }
 
             Flickable {
@@ -558,20 +793,45 @@ ApplicationWindow {
                         delegate: Rectangle {
                             required property string modelData
                             required property int index
-                            width: Math.max(72, tabLabel.implicitWidth + 20)
+                            readonly property bool renaming: win.renamingSheet === index
+                            width: renaming ? Math.max(120, renameInput.implicitWidth + 16) : Math.max(72, tabLabel.implicitWidth + 20)
                             height: 28
                             radius: Math.min(4, theme.radius)
                             color: index === backend.activeSheet ? theme.accent : win.wash(0.08)
                             Label {
                                 id: tabLabel
                                 anchors.centerIn: parent
+                                visible: !renaming
                                 text: modelData
                                 font.pixelSize: 12
                                 color: index === backend.activeSheet ? theme.accentForeground : theme.foreground
                             }
+                            TextField {
+                                id: renameInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 6
+                                anchors.rightMargin: 6
+                                visible: renaming
+                                text: modelData
+                                font.pixelSize: 12
+                                color: theme.foreground
+                                selectByMouse: true
+                                onVisibleChanged: if (visible) {
+                                    text = modelData
+                                    forceActiveFocus()
+                                    selectAll()
+                                }
+                                onAccepted: win.finishRename(text)
+                                Keys.onEscapePressed: function(event) { win.renamingSheet = -1; event.accepted = true }
+                            }
                             MouseArea {
                                 anchors.fill: parent
+                                enabled: !renaming
                                 onClicked: backend.setActiveSheet(index)
+                                onDoubleClicked: {
+                                    backend.setActiveSheet(index)
+                                    win.startRename()
+                                }
                             }
                         }
                     }
@@ -677,6 +937,11 @@ ApplicationWindow {
                         { keys: "Ctrl+Shift+Tab", action: qsTr("Previous sheet") },
                         { keys: "Ctrl+Home", action: qsTr("Go to A1") },
                         { keys: "Ctrl+A", action: qsTr("Select everything") },
+                        { keys: "Ctrl+F", action: qsTr("Find") },
+                        { keys: "Ctrl+Shift+F", action: qsTr("Freeze or unfreeze panes") },
+                        { keys: "Ctrl+1", action: qsTr("Format the selection") },
+                        { keys: "Ctrl+Alt+R", action: qsTr("Rename the sheet") },
+                        { keys: "Ctrl+Alt+W", action: qsTr("Delete the sheet") },
                         { keys: qsTr("Header"), action: qsTr("Select the row or column") },
                         { keys: "?  F1", action: qsTr("Show or hide the shortcuts") },
                         { keys: "Ctrl+Q", action: qsTr("Quit") }
@@ -700,6 +965,117 @@ ApplicationWindow {
                             font.pixelSize: 13
                         }
                     }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: formatPopup
+        objectName: "formatPopup"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 18
+        width: Math.min(280, win.width - 48)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {}
+        exit: Transition {}
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || win.wash(0.2)
+            border.width: 1
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Label {
+                text: qsTr("Format")
+                font.pixelSize: 18
+                font.bold: true
+                color: theme.foreground
+            }
+            Repeater {
+                model: [
+                    { key: "1", name: qsTr("General"), code: "general" },
+                    { key: "2", name: qsTr("Money"), code: "currency" },
+                    { key: "3", name: qsTr("Percent"), code: "percent" },
+                    { key: "4", name: qsTr("Date"), code: "date" },
+                    { key: "5", name: qsTr("Text"), code: "text" }
+                ]
+                delegate: Button {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    flat: true
+                    text: modelData.key + "  " + modelData.name
+                    onClicked: win.applyFormat(modelData.code)
+                    Material.foreground: theme.foreground
+                    Material.roundedScale: theme.radius
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: deleteSheet
+        objectName: "deleteSheet"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 22
+        width: Math.min(420, win.width - 48)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {}
+        exit: Transition {}
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || win.wash(0.2)
+            border.width: 1
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 14
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Delete %1?").arg(backend.sheetNames[backend.activeSheet] || "")
+                font.pixelSize: 18
+                font.bold: true
+                color: theme.foreground
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Button {
+                    text: qsTr("&Cancel")
+                    flat: true
+                    onClicked: deleteSheet.close()
+                    Material.foreground: theme.foreground
+                    Material.roundedScale: theme.radius
+                }
+                Button {
+                    objectName: "deleteButton"
+                    text: qsTr("&Delete")
+                    highlighted: true
+                    onClicked: {
+                        backend.deleteSheet()
+                        deleteSheet.close()
+                    }
+                    contentItem: Label {
+                        text: win.underlined(qsTr("&Delete"))
+                        textFormat: Text.StyledText
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    Material.background: theme.accent
+                    Material.roundedScale: theme.radius
                 }
             }
         }

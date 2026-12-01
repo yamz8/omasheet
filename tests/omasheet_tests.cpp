@@ -593,7 +593,6 @@ private slots:
         QVERIFY(notes.contains("charts"));
         QVERIFY(notes.contains("macros"));
         QVERIFY(notes.contains("merged"));
-        QVERIFY(notes.contains("crosssheet"));
         QVERIFY(notes.contains("truncated"));
     }
 
@@ -660,6 +659,71 @@ private slots:
         QCOMPARE(sheet.cellDisplay(11, 0), "2");
         sheet.setCell(11, 1, "=#N/A");
         QCOMPARE(sheet.cellDisplay(11, 1), "#N/A");
+    }
+
+    void otherSheetsFormatsFindAndFreeze() {
+        QLocale::setDefault(QLocale::C);
+        Backend sheet;
+        sheet.addSheet();
+        QVERIFY(sheet.renameSheet("Costs"));
+        sheet.setCell(0, 0, "5");
+        sheet.setCell(1, 0, "7");
+        sheet.setActiveSheet(0);
+        sheet.setCell(0, 0, "=Costs!A1");
+        QCOMPARE(sheet.cellDisplay(0, 0), "5");
+        sheet.setCell(1, 0, "=SUM(Costs!A1:A2)");
+        QCOMPARE(sheet.cellDisplay(1, 0), "12");
+        sheet.setCell(2, 0, "='Nope'!A1");
+        QCOMPARE(sheet.cellDisplay(2, 0), "#REF!");
+        sheet.setCell(9, 0, "=Costs!A1");
+        sheet.setActiveSheet(1);
+        QVERIFY(sheet.renameSheet("Spent"));
+        sheet.setActiveSheet(0);
+        QCOMPARE(sheet.cellRaw(9, 0), "=Spent!A1");
+        QCOMPARE(sheet.cellDisplay(9, 0), "5");
+        sheet.setCell(0, 0, "=Spent!A3");
+        sheet.setActiveSheet(1);
+        sheet.setCell(2, 0, "=Sheet!A1");
+        sheet.setActiveSheet(0);
+        QVERIFY(sheet.renameSheet("Sheet"));
+        sheet.setActiveSheet(1);
+        QCOMPARE(sheet.cellDisplay(2, 0), "#CYCLE!");
+
+        sheet.setActiveSheet(0);
+        sheet.setCell(3, 0, "=Costs!B1");
+        sheet.setCurrent(3, 0);
+        sheet.extend(1, 0);
+        sheet.fillDown();
+        QCOMPARE(sheet.cellRaw(4, 0), "=Costs!B2");
+        sheet.setCell(6, 0, "=Costs!A1");
+        sheet.setCurrent(0, 0);
+        sheet.insertRows();
+        QCOMPARE(sheet.cellRaw(7, 0), "=Costs!A1");
+
+        sheet.setCell(0, 1, "12");
+        sheet.setCurrent(0, 1);
+        sheet.formatSelection("currency");
+        QCOMPARE(sheet.cellFormat(0, 1), "currency");
+        QVERIFY(sheet.cellDisplay(0, 1).contains("12"));
+        sheet.undo();
+        QCOMPARE(sheet.cellFormat(0, 1), "general");
+
+        sheet.setCell(8, 0, "Tea");
+        sheet.setCurrent(0, 0);
+        QVERIFY(sheet.findNext("tea", true));
+        QCOMPARE(sheet.currentRow(), 8);
+        QVERIFY(!sheet.findNext("missing", true));
+        QVERIFY(sheet.statusIsError());
+
+        sheet.addSheet();
+        QVERIFY(sheet.deleteSheet());
+        QCOMPARE(sheet.sheetNames().size(), 2);
+        QVERIFY(!sheet.renameSheet(""));
+        sheet.setCurrent(0, 0);
+        sheet.toggleFreeze();
+        QCOMPARE(sheet.freezeRows(), 1);
+        sheet.toggleFreeze();
+        QCOMPARE(sheet.freezeRows(), 0);
     }
 
     void themeFallsBack() {
@@ -931,20 +995,15 @@ private slots:
         auto *status = item(window->contentItem(), "status");
         QVERIFY(status);
         QCOMPARE(status->property("text").toString(), "Sum 5 · 2 cells");
-        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        auto *columnHead = item(window->contentItem(), "colHead0");
+        QVERIFY(columnHead);
+        const QPoint head = columnHead->mapToScene(QPointF(8, columnHead->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, head);
+        QCOMPARE(backend.currentColumn(), 0);
         QCOMPARE(backend.anchorRow(), 0);
         QCOMPARE(backend.currentRow(), backend.rowCount() - 1);
-        // Ctrl+A scrolls the current cell into view, which hides row 1. Go back
-        // before clicking its header.
-        QTest::keyClick(window, Qt::Key_Home, Qt::ControlModifier);
-        QCOMPARE(backend.currentRow(), 0);
-        auto *rowHead = item(window->contentItem(), "rowHead0");
-        QVERIFY(rowHead);
-        QTRY_VERIFY(rowHead->mapToScene(QPointF(1, 1)).y() > 0);
-        const QPoint head = rowHead->mapToScene(QPointF(rowHead->width() / 2, rowHead->height() / 2)).toPoint();
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, head);
-        QCOMPARE(backend.currentRow(), 0);
-        QCOMPARE(backend.anchorColumn(), 0);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(backend.anchorRow(), 0);
         QCOMPARE(backend.currentColumn(), backend.columnCount() - 1);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

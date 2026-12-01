@@ -36,7 +36,7 @@ A cell may be a string, which means that raw text and the general format. Unknow
 
 `format` empty or `"general"` is the ordinary display. Register anything else with `registerNumberFormat`.
 
-Column widths are pixels. A missing width is 112. `freezeRows` and `freezeColumns` are how many header rows or columns stay put. The window does not freeze yet; the file already remembers it.
+Column widths are pixels. A missing width is 112. `freezeRows` and `freezeColumns` are how many header rows or columns stay put. The window pins those. Ctrl+Shift+F sets them from the current cell.
 
 Limits: 200 rows, 52 columns, counting from 0.
 

@@ -165,8 +165,6 @@ QString Backend::importNote(const QString &code) const {
         return tr("drawings");
     if (code == QLatin1String("merged"))
         return tr("merged cells");
-    if (code == QLatin1String("crosssheet"))
-        return tr("formulas that use another sheet");
     if (code == QLatin1String("truncated"))
         return tr("cells past the sheet limit");
     if (code == QLatin1String("date1904"))
@@ -200,6 +198,8 @@ QString Backend::status() const {
         return m_noticeArg;
     if (m_notice == Notice::Saved)
         return tr("Saved %1").arg(m_noticeArg);
+    if (m_notice == Notice::Info)
+        return m_noticeArg;
     if (m_notice == Notice::Opened) {
         if (m_ownsFile)
             return tr("Opened %1").arg(m_noticeArg);
@@ -721,28 +721,40 @@ QString Backend::rawAt(int row, int column) const {
 }
 
 SheetValue Backend::valueAt(int row, int column) const {
-    QSet<quint64> visiting;
-    return valueAt(row, column, visiting);
+    QSet<QString> visiting;
+    return valueOn(m_book.active, row, column, visiting);
 }
 
-SheetValue Backend::valueAt(int row, int column, QSet<quint64> &visiting) const {
-    if (row < 0 || column < 0)
-        return SheetValue::empty();
-    const quint64 id = key(row, column);
+int Backend::sheetIndex(const QString &name) const {
+    for (int i = 0; i < m_book.sheets.size(); ++i) {
+        if (m_book.sheets.at(i).name.compare(name, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+SheetValue Backend::valueOn(int sheet, int row, int column, QSet<QString> &visiting) const {
+    if (sheet < 0 || sheet >= m_book.sheets.size() || row < 0 || column < 0)
+        return SheetValue::error(QStringLiteral("#REF!"));
+    const QString id = QString::number(sheet) + QLatin1Char(':') + QString::number(row) + QLatin1Char(':')
+                       + QString::number(column);
     if (visiting.contains(id))
         return SheetValue::error(QStringLiteral("#CYCLE!"));
     const auto cached = m_cache.constFind(id);
     if (cached != m_cache.cend())
         return cached.value();
     visiting.insert(id);
-    const QString raw = cells().value(id).raw;
+    const QString raw = m_book.sheets.at(sheet).cells.value(cellKey(row, column)).raw;
     SheetValue value;
     if (raw.isEmpty())
         value = SheetValue::empty();
-    else if (raw.startsWith('='))
-        value = evaluateFormula(raw, [&](int r, int c) { return valueAt(r, c, visiting); }, QLocale());
-    else
+    else if (raw.startsWith('=')) {
+        value = evaluateFormula(
+            raw, [&](int r, int c) { return valueOn(sheet, r, c, visiting); }, QLocale(),
+            [&](const QString &name, int r, int c) { return valueOn(sheetIndex(name), r, c, visiting); });
+    } else {
         value = evaluateLiteral(raw, QLocale());
+    }
     visiting.remove(id);
     m_cache.insert(id, value);
     return value;
@@ -754,7 +766,8 @@ void Backend::commitChanges(QVector<Change> changes) {
     for (const Change &change : changes) {
         if (change.row < 0 || change.column < 0 || change.row >= kMaxRows || change.column >= kMaxColumns)
             continue;
-        if (change.before != change.after)
+        const bool formatChanged = change.tracksFormat && change.beforeFormat != change.afterFormat;
+        if (change.before != change.after || formatChanged)
             kept.append(change);
     }
     if (kept.isEmpty())
@@ -767,8 +780,21 @@ void Backend::commitChanges(QVector<Change> changes) {
     }
     ensureSize(maxRow, maxColumn);
     push(kept);
-    for (const Change &change : kept)
-        writeCell(change.row, change.column, change.after);
+    for (const Change &change : kept) {
+        if (!change.tracksFormat) {
+            writeCell(change.row, change.column, change.after);
+            continue;
+        }
+        const quint64 id = key(change.row, change.column);
+        Cell cell = cells().value(id);
+        cell.raw = change.after;
+        cell.format = change.afterFormat;
+        if (cell.raw.isEmpty() && cell.format.isEmpty() && cell.extra.isEmpty())
+            cells().remove(id);
+        else
+            cells().insert(id, cell);
+        m_cache.clear();
+    }
     if (m_notice != Notice::None)
         setNotice(Notice::None);
     refreshDirty();
@@ -1109,6 +1135,10 @@ int Backend::freezeRows() const {
     return m_book.sheets.isEmpty() ? 0 : active().freezeRows;
 }
 
+int Backend::freezeColumns() const {
+    return m_book.sheets.isEmpty() ? 0 : active().freezeColumns;
+}
+
 int Backend::columnWidth(int column) const {
     if (m_book.sheets.isEmpty())
         return kDefaultColumnWidth;
@@ -1137,6 +1167,137 @@ void Backend::setFreezeRows(int rows) {
     ++m_viewEpoch;
     refreshDirty();
     emit viewChanged();
+}
+
+void Backend::toggleFreeze() {
+    int rows = m_currentRow;
+    int columns = m_currentColumn;
+    if (rows == 0 && columns == 0)
+        rows = 1;
+    if (active().freezeRows == rows && active().freezeColumns == columns) {
+        rows = 0;
+        columns = 0;
+    }
+    active().freezeRows = qBound(0, rows, m_rows);
+    active().freezeColumns = qBound(0, columns, m_columns);
+    ++m_viewEpoch;
+    refreshDirty();
+    emit viewChanged();
+    setNotice(Notice::Info, rows == 0 && columns == 0 ? tr("Unpinned") : tr("Pinned"));
+}
+
+void Backend::formatSelection(const QString &format) {
+    const QString stored = format.compare(QLatin1String("general"), Qt::CaseInsensitive) == 0 ? QString() : format;
+    const Box box = selection();
+    QVector<Change> changes;
+    for (int row = box.top; row <= box.bottom; ++row) {
+        for (int column = box.left; column <= box.right; ++column) {
+            const Cell cell = cells().value(key(row, column));
+            if (cell.format == stored)
+                continue;
+            Change change;
+            change.row = row;
+            change.column = column;
+            change.before = cell.raw;
+            change.after = cell.raw;
+            change.beforeFormat = cell.format;
+            change.afterFormat = stored;
+            change.tracksFormat = true;
+            changes.append(change);
+        }
+    }
+    commitChanges(std::move(changes));
+}
+
+bool Backend::renameSheet(const QString &name) {
+    QString cleaned = name.trimmed();
+    if (cleaned.isEmpty()) {
+        report(tr("A sheet needs a name"));
+        return false;
+    }
+    if (cleaned.size() > 31)
+        cleaned = cleaned.left(31);
+    const QString banned = QStringLiteral("[]:*?/\\");
+    for (const QChar ch : cleaned) {
+        if (banned.contains(ch)) {
+            report(tr("That name cannot be used"));
+            return false;
+        }
+    }
+    for (int i = 0; i < m_book.sheets.size(); ++i) {
+        if (i != m_book.active && m_book.sheets.at(i).name.compare(cleaned, Qt::CaseInsensitive) == 0) {
+            report(tr("That name is already used"));
+            return false;
+        }
+    }
+    const QString previous = active().name;
+    if (previous == cleaned)
+        return true;
+    for (Sheet &sheet : m_book.sheets) {
+        for (auto it = sheet.cells.begin(); it != sheet.cells.end(); ++it)
+            it.value().raw = renameSheetReferences(it.value().raw, previous, cleaned);
+    }
+    active().name = cleaned;
+    m_cache.clear();
+    refreshDirty();
+    emit sheetsChanged();
+    emit dataChanged(index(0, 0), index(m_rows - 1, m_columns - 1));
+    return true;
+}
+
+bool Backend::sheetIsEmpty() const {
+    return cells().isEmpty();
+}
+
+bool Backend::deleteSheet() {
+    if (m_book.sheets.size() < 2) {
+        report(tr("The last sheet stays"));
+        return false;
+    }
+    const int index = m_book.active;
+    beginResetModel();
+    m_book.sheets.removeAt(index);
+    m_book.active = qMin(index, m_book.sheets.size() - 1);
+    m_cache.clear();
+    m_undo.clear();
+    m_redo.clear();
+    fitToCells();
+    m_currentRow = 0;
+    m_currentColumn = 0;
+    m_anchorRow = 0;
+    m_anchorColumn = 0;
+    m_editing = false;
+    endResetModel();
+    ++m_viewEpoch;
+    refreshDirty();
+    emit sheetsChanged();
+    emit viewChanged();
+    emit geometryChanged();
+    emit historyChanged();
+    touchCurrent();
+    return true;
+}
+
+bool Backend::findNext(const QString &query, bool forward) {
+    const QString needle = query.trimmed().toLower();
+    if (needle.isEmpty() || m_rows < 1 || m_columns < 1)
+        return false;
+    const int total = m_rows * m_columns;
+    const int start = m_currentRow * m_columns + m_currentColumn;
+    for (int step = 1; step <= total; ++step) {
+        const int pos = forward ? (start + step) % total : (start - step + total) % total;
+        const int row = pos / m_columns;
+        const int column = pos % m_columns;
+        const QString raw = rawAt(row, column);
+        const QString shown = cellDisplay(row, column);
+        if (!raw.toLower().contains(needle) && !shown.toLower().contains(needle))
+            continue;
+        setCurrent(row, column);
+        setNotice(Notice::Info, tr("Found %1").arg(address()));
+        return true;
+    }
+    report(tr("Not found"));
+    return false;
 }
 
 void Backend::setCellFormat(int row, int column, const QString &format) {

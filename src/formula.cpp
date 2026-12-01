@@ -229,9 +229,71 @@ private:
         }
         if (c == '#')
             return parseErrorToken();
-        if (c.isLetter() || c == '$')
-            return parseName();
+        if (c == '\'' || c.isLetter() || c == '$' || c == '_') {
+            const int start = i;
+            QString sheet;
+            if (parseSheetPrefix(&sheet)) {
+                int row = 0;
+                int column = 0;
+                if (!parseRef(&row, &column))
+                    return broken(QStringLiteral("#REF!"));
+                Expr e;
+                e.kind = Kind::Ref;
+                e.text = sheet;
+                e.row = row;
+                e.column = column;
+                return e;
+            }
+            i = start;
+            if (c == '\'')
+                return broken(QStringLiteral("#VALUE!"));
+            if (c.isLetter() || c == '$')
+                return parseName();
+            return broken(QStringLiteral("#VALUE!"));
+        }
         return broken(QStringLiteral("#VALUE!"));
+    }
+
+    // Sheet2! or 'My Costs'! . Leaves the parser unmoved when this is not one.
+    bool parseSheetPrefix(QString *name) {
+        skip();
+        const int start = i;
+        if (i < s.size() && s.at(i) == '\'') {
+            ++i;
+            QString text;
+            bool closed = false;
+            while (i < s.size()) {
+                if (s.at(i) == '\'') {
+                    if (i + 1 < s.size() && s.at(i + 1) == '\'') {
+                        text += '\'';
+                        i += 2;
+                        continue;
+                    }
+                    closed = true;
+                    ++i;
+                    break;
+                }
+                text += s.at(i++);
+            }
+            if (!closed || !eat('!')) {
+                i = start;
+                return false;
+            }
+            *name = text;
+            return true;
+        }
+        if (i >= s.size() || !(s.at(i).isLetter() || s.at(i) == '_'))
+            return false;
+        const int from = i;
+        while (i < s.size() && (s.at(i).isLetterOrNumber() || s.at(i) == '_'))
+            ++i;
+        if (i == from || i >= s.size() || s.at(i) != '!') {
+            i = start;
+            return false;
+        }
+        *name = s.mid(from, i - from);
+        ++i;
+        return true;
     }
 
     // #REF! and the other formula tokens are values, so a deleted cell can sit
@@ -394,15 +456,22 @@ private:
     // A range is only an argument. Anywhere else, A1:B2 is not a value.
     Expr parseArg() {
         const int start = i;
+        QString sheet;
+        const bool hasSheet = parseSheetPrefix(&sheet);
         int row = 0;
         int column = 0;
         if (parseRef(&row, &column) && eat(':')) {
+            QString sheet2;
+            const bool hasSheet2 = parseSheetPrefix(&sheet2);
+            if (hasSheet && hasSheet2 && sheet.compare(sheet2, Qt::CaseInsensitive) != 0)
+                return broken(QStringLiteral("#VALUE!"));
             int row2 = 0;
             int column2 = 0;
             if (!parseRef(&row2, &column2))
                 return broken(QStringLiteral("#REF!"));
             Expr e;
             e.kind = Kind::Range;
+            e.text = hasSheet ? sheet : sheet2;
             e.row = row;
             e.column = column;
             e.row2 = row2;
@@ -477,7 +546,8 @@ bool asBool(const SheetValue &value, bool *out) {
 
 class Evaluator {
 public:
-    Evaluator(const CellLookup &cell, const QLocale &locale) : cell(cell), locale(locale) {}
+    Evaluator(const CellLookup &cell, const QLocale &locale, const SheetLookup &otherSheet = {})
+        : cell(cell), otherSheet(otherSheet), locale(locale) {}
 
     SheetValue eval(const Expr &e) {
         switch (e.kind) {
@@ -490,7 +560,7 @@ public:
         case Kind::Error:
             return SheetValue::error(e.text);
         case Kind::Ref:
-            return cell(e.row, e.column);
+            return atRef(e, e.row, e.column);
         case Kind::Range:
             return SheetValue::error(QStringLiteral("#VALUE!"));
         case Kind::Percent: {
@@ -530,7 +600,7 @@ public:
             return SheetValue::error(QStringLiteral("#NUM!"));
         for (int r = r1; r <= r2; ++r) {
             for (int c = c1; c <= c2; ++c) {
-                const SheetValue v = cell(r, c);
+                const SheetValue v = atRef(e, r, c);
                 if (v.isError())
                     return v;
                 fn(v);
@@ -539,8 +609,17 @@ public:
         return SheetValue::empty();
     }
 
+    SheetValue atRef(const Expr &origin, int row, int column) {
+        if (origin.text.isEmpty())
+            return cell(row, column);
+        if (!otherSheet)
+            return SheetValue::error(QStringLiteral("#REF!"));
+        return otherSheet(origin.text, row, column);
+    }
+
 private:
     CellLookup cell;
+    SheetLookup otherSheet;
     QLocale locale;
 
     SheetValue evalUnary(const Expr &e) {
@@ -663,7 +742,7 @@ private:
             const int width = std::abs(arg.column2 - arg.column) + 1;
             if (row < 0 || column < 0 || row >= height || column >= width)
                 return SheetValue::error(QStringLiteral("#REF!"));
-            return cell(std::min(arg.row, arg.row2) + row, std::min(arg.column, arg.column2) + column);
+            return atRef(arg, std::min(arg.row, arg.row2) + row, std::min(arg.column, arg.column2) + column);
         };
         SheetValue registered;
         if (callSheetFunction(name, call, &registered))
@@ -960,8 +1039,11 @@ QString formatRef(int row, int column, bool absRow, bool absColumn) {
     return text;
 }
 
-// Walks a formula and rewrites cell references, leaving quoted text alone.
-QString rewriteReferences(const QString &raw, const std::function<QString(const QString &, int, int, bool, bool)> &rewrite) {
+// A sheet prefix is copied as typed. The callback sees the sheet name, empty
+// when the reference is on the current sheet, and returns the cell part.
+QString rewriteReferences(
+    const QString &raw, const std::function<QString(const QString &, const QString &, int, int, bool, bool)> &rewrite,
+    const std::function<QString(const QString &)> &renamePrefix = {}) {
     if (!raw.startsWith('='))
         return raw;
     QString out;
@@ -982,6 +1064,46 @@ QString rewriteReferences(const QString &raw, const std::function<QString(const 
             out += raw.mid(start, i - start);
             continue;
         }
+        QString sheet;
+        QString prefix;
+        if (raw.at(i) == '\'') {
+            int j = i + 1;
+            QString name;
+            bool closed = false;
+            while (j < raw.size()) {
+                if (raw.at(j) == '\'') {
+                    if (j + 1 < raw.size() && raw.at(j + 1) == '\'') {
+                        name += '\'';
+                        j += 2;
+                        continue;
+                    }
+                    closed = true;
+                    ++j;
+                    break;
+                }
+                name += raw.at(j++);
+            }
+            if (closed && j < raw.size() && raw.at(j) == '!') {
+                prefix = raw.mid(i, j + 1 - i);
+                sheet = name;
+                i = j + 1;
+            }
+        } else if (raw.at(i).isLetter() || raw.at(i) == '_') {
+            int j = i;
+            while (j < raw.size() && (raw.at(j).isLetterOrNumber() || raw.at(j) == '_'))
+                ++j;
+            if (j > i && j < raw.size() && raw.at(j) == '!') {
+                sheet = raw.mid(i, j - i);
+                prefix = sheet + QLatin1Char('!');
+                i = j + 1;
+            }
+        }
+        const QString mapped = renamePrefix && !sheet.isEmpty() ? renamePrefix(sheet) : QString();
+        const QString head = mapped.isEmpty() ? prefix : mapped;
+        if (i >= raw.size()) {
+            out += head;
+            break;
+        }
         if (raw.at(i) == '$' || raw.at(i).isLetter()) {
             const int start = i;
             bool absColumn = false;
@@ -993,7 +1115,7 @@ QString rewriteReferences(const QString &raw, const std::function<QString(const 
             while (i < raw.size() && raw.at(i).isLetter())
                 ++i;
             if (i == letters) {
-                out += raw.mid(start, i - start);
+                out += head + raw.mid(start, i - start);
                 continue;
             }
             bool absRow = false;
@@ -1005,21 +1127,37 @@ QString rewriteReferences(const QString &raw, const std::function<QString(const 
             while (i < raw.size() && raw.at(i).isDigit())
                 ++i;
             if (i == digits) {
-                out += raw.mid(start, i - start);
+                out += head + raw.mid(start, i - start);
                 continue;
             }
             int row = 0;
             int column = 0;
             if (!parseAddress(raw.mid(start, i - start), &row, &column)) {
-                out += raw.mid(start, i - start);
+                out += head + raw.mid(start, i - start);
                 continue;
             }
-            out += rewrite(raw.mid(start, i - start), row, column, absRow, absColumn);
+            const QString cell = rewrite(sheet, raw.mid(start, i - start), row, column, absRow, absColumn);
+            out += cell == QLatin1String("#REF!") ? cell : head + cell;
             continue;
         }
-        out += raw.at(i++);
+        out += head;
+        if (prefix.isEmpty())
+            out += raw.at(i++);
     }
     return out;
+}
+
+QString sheetPrefix(const QString &name) {
+    bool plain = !name.isEmpty() && (name.at(0).isLetter() || name.at(0) == '_');
+    for (const QChar ch : name) {
+        if (!ch.isLetterOrNumber() && ch != '_')
+            plain = false;
+    }
+    if (plain)
+        return name + QLatin1Char('!');
+    QString quoted = name;
+    quoted.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + quoted + QStringLiteral("\'!");
 }
 
 QString moved(int row, int column, bool absRow, bool absColumn, int dRow, int dColumn, const QString &original) {
@@ -1037,13 +1175,15 @@ QString moved(int row, int column, bool absRow, bool absColumn, int dRow, int dC
 QString shiftReferences(const QString &raw, int dRow, int dColumn) {
     if (dRow == 0 && dColumn == 0)
         return raw;
-    return rewriteReferences(raw, [&](const QString &text, int row, int column, bool absRow, bool absColumn) {
+    return rewriteReferences(raw, [&](const QString &, const QString &text, int row, int column, bool absRow, bool absColumn) {
         return moved(row, column, absRow, absColumn, dRow, dColumn, text);
     });
 }
 
 QString shiftReferencesForInsert(const QString &raw, bool rows, int at, int count) {
-    return rewriteReferences(raw, [&](const QString &text, int row, int column, bool absRow, bool absColumn) {
+    return rewriteReferences(raw, [&](const QString &sheet, const QString &text, int row, int column, bool absRow, bool absColumn) {
+        if (!sheet.isEmpty())
+            return text;
         const int index = rows ? row : column;
         if (index < at)
             return text;
@@ -1054,7 +1194,9 @@ QString shiftReferencesForInsert(const QString &raw, bool rows, int at, int coun
 }
 
 QString shiftReferencesForDelete(const QString &raw, bool rows, int at, int count) {
-    return rewriteReferences(raw, [&](const QString &text, int row, int column, bool absRow, bool absColumn) {
+    return rewriteReferences(raw, [&](const QString &sheet, const QString &text, int row, int column, bool absRow, bool absColumn) {
+        if (!sheet.isEmpty())
+            return text;
         const int index = rows ? row : column;
         if (index >= at && index < at + count)
             return QStringLiteral("#REF!");
@@ -1069,12 +1211,25 @@ QString shiftReferencesForDelete(const QString &raw, bool rows, int at, int coun
     });
 }
 
-SheetValue evaluateFormula(const QString &formula, const CellLookup &cell, const QLocale &locale) {
+QString renameSheetReferences(const QString &raw, const QString &from, const QString &to) {
+    if (from.compare(to, Qt::CaseInsensitive) == 0 || !raw.startsWith('='))
+        return raw;
+    const QString next = sheetPrefix(to);
+    return rewriteReferences(
+        raw,
+        [](const QString &, const QString &text, int, int, bool, bool) { return text; },
+        [&](const QString &sheet) {
+            return sheet.compare(from, Qt::CaseInsensitive) == 0 ? next : QString();
+        });
+}
+
+SheetValue evaluateFormula(const QString &formula, const CellLookup &cell, const QLocale &locale,
+                           const SheetLookup &otherSheet) {
     const QString body = formula.startsWith('=') ? formula.mid(1) : formula;
     if (body.trimmed().isEmpty())
         return SheetValue::error(QStringLiteral("#VALUE!"));
     Parser parser(body);
     const Expr expr = parser.parse();
-    Evaluator evaluator(cell, locale);
+    Evaluator evaluator(cell, locale, otherSheet);
     return evaluator.eval(expr);
 }

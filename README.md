@@ -29,6 +29,12 @@ Letter keys are for typing into a cell, so quit is Ctrl+Q.
 | Ctrl+Shift+Z | Redo |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste. Paste adjusts relative references when the copy came from this sheet |
 | Ctrl+A | Select everything |
+| Ctrl+F | Find. Enter finds the next match, Shift+Enter the previous |
+| Ctrl+Shift+F | Pin the rows above the cell, and the columns to its left. On A1, pin the top row. Press again to unpin |
+| Ctrl+1 | Show the selection as general, money, percent, date, or text |
+| Drag a column edge | Make the column wider or narrower |
+| Ctrl+Alt+R | Rename the sheet |
+| Ctrl+Alt+W | Delete the sheet |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save as |
 | Ctrl+O | Open |
@@ -44,7 +50,7 @@ Typing replaces the current cell. Enter commits and moves down. A sheet with uns
 
 ## Formulas
 
-`=B2*C2`, `=SUM(A1:A10)`, `=AVERAGE(B2:B9)`, `=IF(A1>10, "high", "low")`. Also `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `AND`, `OR`, `NOT`. Text: `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`. Dates: `TODAY`, `DATE`, `YEAR`, `MONTH`, `DAY` (a date is an Excel serial number; format the cell as date to see it as a day). Lookup: `INDEX`, `MATCH`, `XLOOKUP`. Conditions: `SUMIF`, `COUNTIF`, `IFERROR`. A range is `A1:B3`. Text joins with `&`. Comparisons are `= <> < > <= >=`.
+`=B2*C2`, `=SUM(A1:A10)`, `=AVERAGE(B2:B9)`, `=IF(A1>10, "high", "low")`. Also `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `AND`, `OR`, `NOT`. Text: `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`. Dates: `TODAY`, `DATE`, `YEAR`, `MONTH`, `DAY` (a date is an Excel serial number; format the cell as date to see it as a day). Lookup: `INDEX`, `MATCH`, `XLOOKUP`. Conditions: `SUMIF`, `COUNTIF`, `IFERROR`. A range is `A1:B3`. Another sheet is `Costs!A1` or `'My Costs'!A1`. Text joins with `&`. Comparisons are `= <> < > <= >=`.
 
 Errors stay as formula tokens: `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#N/A`, `#CYCLE!`, `#NUM!`.
 

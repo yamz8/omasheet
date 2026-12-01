@@ -268,8 +268,7 @@ void readSheet(const QByteArray &xml, const QStringList &shared, const QVector<Q
         Cell cell;
         if (!formula.isEmpty()) {
             cell.raw = formula.startsWith('=') ? formula : QStringLiteral("=") + formula;
-            if (cell.raw.contains('!'))
-                note(book, QStringLiteral("crosssheet"));
+
         } else if (type == QLatin1String("s")) {
             bool ok = false;
             const int index = value.toInt(&ok);
@@ -495,7 +494,7 @@ QStringList takeImportNotes(Workbook *book) {
     for (const QJsonValue &value : notes)
         found << value.toString();
     QStringList ordered;
-    for (const char *code : {"charts", "macros", "pivot", "drawings", "merged", "crosssheet", "truncated", "date1904"}) {
+    for (const char *code : {"charts", "macros", "pivot", "drawings", "merged", "truncated", "date1904"}) {
         if (found.contains(QLatin1String(code)))
             ordered << QLatin1String(code);
     }
