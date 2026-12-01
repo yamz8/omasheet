@@ -25,12 +25,14 @@ target_link_libraries(omasheet_core PUBLIC
 target_compile_options(omasheet_core PUBLIC -Wall -Wextra)
 
 add_executable(omasheet src/main.cpp src/resources.qrc)
-target_link_libraries(omasheet PRIVATE omasheet_core)
+# A new src/fn_*.cpp registers itself from a static initializer. A static
+# library would otherwise drop that file, because nothing calls it by name.
+target_link_libraries(omasheet PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,omasheet_core>")
 
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(omasheet_tests tests/omasheet_tests.cpp src/resources.qrc)
-target_link_libraries(omasheet_tests PRIVATE omasheet_core Qt6::Test)
+target_link_libraries(omasheet_tests PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,omasheet_core>" Qt6::Test)
 add_test(NAME omasheet_tests COMMAND omasheet_tests)
 set_tests_properties(omasheet_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 

@@ -12,15 +12,26 @@ QHash<QString, NumberFormat> &formats() {
     return table;
 }
 
-// Excel day 1 is 1900-01-01. Day 60 is the fake 1900-02-29, so later serials
-// are one ahead of the real calendar.
-QDate excelDate(int serial) {
-    if (serial < 1)
+} // namespace
+
+QDate dateFromExcelSerial(double serial) {
+    if (!(serial >= 1))
         return {};
-    if (serial >= 60)
-        --serial;
-    return QDate(1899, 12, 31).addDays(serial);
+    int days = static_cast<int>(std::floor(serial));
+    // Day 60 is the fake 1900-02-29, so later serials are one ahead.
+    if (days >= 60)
+        --days;
+    return QDate(1899, 12, 31).addDays(days);
 }
+
+int excelSerial(const QDate &date) {
+    if (!date.isValid() || date < QDate(1900, 1, 1) || date.year() > 9999)
+        return -1;
+    const int days = QDate(1899, 12, 31).daysTo(date);
+    return days >= 60 ? days + 1 : days;
+}
+
+namespace {
 
 void ensureBuiltinFormats() {
     auto put = [](const char *code, NumberFormat format) {
@@ -41,12 +52,11 @@ void ensureBuiltinFormats() {
     put("date", [](const SheetValue &value, const QLocale &locale) {
         if (value.type != SheetValue::Number)
             return value.display(locale);
-        const int days = static_cast<int>(std::floor(value.number));
-        const QDate date = excelDate(days);
+        const QDate date = dateFromExcelSerial(value.number);
         if (!date.isValid())
             return value.display(locale);
         QString text = locale.toString(date, QLocale::ShortFormat);
-        const double fraction = value.number - days;
+        const double fraction = value.number - std::floor(value.number);
         if (fraction > 1e-8) {
             const int seconds = static_cast<int>(std::lround(fraction * 86400.0)) % 86400;
             const QTime time = QTime(0, 0).addSecs(qMax(0, seconds));

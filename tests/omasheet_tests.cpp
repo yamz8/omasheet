@@ -597,6 +597,71 @@ private slots:
         QVERIFY(notes.contains("truncated"));
     }
 
+    void addedFunctionsCoverTextDatesLookupAndConditions() {
+        QLocale::setDefault(QLocale::C);
+        Backend sheet;
+        sheet.setCell(0, 0, "=LEN(\"Hi\")");
+        sheet.setCell(0, 1, "=LEN(12)");
+        sheet.setCell(0, 2, "=LEFT(\"Hello\", 2)");
+        sheet.setCell(0, 3, "=RIGHT(\"Hello\")");
+        sheet.setCell(1, 0, "=MID(\"Hello\", 2, 3)");
+        sheet.setCell(1, 1, "=CONCAT(\"a\", \"b\")");
+        sheet.setCell(1, 2, "x");
+        sheet.setCell(1, 3, "y");
+        sheet.setCell(2, 0, "=CONCAT(C2:D2)");
+        QCOMPARE(sheet.cellDisplay(0, 0), "2");
+        QCOMPARE(sheet.cellDisplay(0, 1), "2");
+        QCOMPARE(sheet.cellDisplay(0, 2), "He");
+        QCOMPARE(sheet.cellDisplay(0, 3), "o");
+        QCOMPARE(sheet.cellDisplay(1, 0), "ell");
+        QCOMPARE(sheet.cellDisplay(1, 1), "ab");
+        QCOMPARE(sheet.cellDisplay(2, 0), "xy");
+
+        const int today = excelSerial(QDate::currentDate());
+        sheet.setCell(3, 0, "=TODAY()");
+        QCOMPARE(sheet.cellDisplay(3, 0), QString::number(today));
+        sheet.setCell(3, 1, "=DATE(2020, 1, 1)");
+        QCOMPARE(sheet.cellDisplay(3, 1), QString::number(excelSerial(QDate(2020, 1, 1))));
+        sheet.setCell(3, 2, "=DATE(2020, 13, 1)");
+        QCOMPARE(sheet.cellDisplay(3, 2), QString::number(excelSerial(QDate(2021, 1, 1))));
+        sheet.setCell(3, 3, "=YEAR(C4)");
+        QCOMPARE(sheet.cellDisplay(3, 3), "2021");
+        sheet.setCell(4, 0, "=MONTH(B4)");
+        sheet.setCell(4, 1, "=DAY(B4)");
+        QCOMPARE(sheet.cellDisplay(4, 0), "1");
+        QCOMPARE(sheet.cellDisplay(4, 1), "1");
+
+        sheet.setCell(5, 0, "1");
+        sheet.setCell(5, 1, "10");
+        sheet.setCell(6, 0, "3");
+        sheet.setCell(6, 1, "30");
+        sheet.setCell(7, 0, "3");
+        sheet.setCell(7, 1, "no");
+        sheet.setCell(8, 0, "=INDEX(A6:B8, 2, 1)");
+        sheet.setCell(8, 1, "=MATCH(3, A6:A8, 0)");
+        sheet.setCell(8, 2, "=XLOOKUP(3, A6:A8, B6:B8)");
+        sheet.setCell(8, 3, "=XLOOKUP(\"gone\", A6:A8, B6:B8, \"missing\")");
+        sheet.setCell(9, 0, "=XLOOKUP(\"gone\", A6:A8, B6:B8)");
+        QCOMPARE(sheet.cellDisplay(8, 0), "3");
+        QCOMPARE(sheet.cellDisplay(8, 1), "2");
+        QCOMPARE(sheet.cellDisplay(8, 2), "30");
+        QCOMPARE(sheet.cellDisplay(8, 3), "missing");
+        QCOMPARE(sheet.cellDisplay(9, 0), "#N/A");
+
+        sheet.setCell(10, 0, "=SUMIF(A6:A8, \">1\")");
+        sheet.setCell(10, 1, "=SUMIF(A6:A8, \">1\", B6:B8)");
+        sheet.setCell(10, 2, "=COUNTIF(A6:A8, 3)");
+        sheet.setCell(10, 3, "=IFERROR(1/0, \"bad\")");
+        sheet.setCell(11, 0, "=IFERROR(2, 1/0)");
+        QCOMPARE(sheet.cellDisplay(10, 0), "6");
+        QCOMPARE(sheet.cellDisplay(10, 1), "30");
+        QCOMPARE(sheet.cellDisplay(10, 2), "2");
+        QCOMPARE(sheet.cellDisplay(10, 3), "bad");
+        QCOMPARE(sheet.cellDisplay(11, 0), "2");
+        sheet.setCell(11, 1, "=#N/A");
+        QCOMPARE(sheet.cellDisplay(11, 1), "#N/A");
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

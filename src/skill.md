@@ -11,9 +11,9 @@ Omasheet is a keyboard-first spreadsheet. A workbook is a JSON file ending in `.
 
 References are `A1` or `$A$1`. Ranges are `A1:B3`. Operators are `+ - * / ^ %` and `&` for text. Comparisons are `= <> < > <= >=`.
 
-Functions: `SUM`, `AVERAGE` (or `AVG`), `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `IF`, `AND`, `OR`, `NOT`.
+Functions: `SUM`, `AVERAGE` (or `AVG`), `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `IF`, `AND`, `OR`, `NOT`, `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`, `TODAY`, `DATE`, `YEAR`, `MONTH`, `DAY`, `INDEX`, `MATCH`, `XLOOKUP`, `SUMIF`, `COUNTIF`, `IFERROR`.
 
-`IF` evaluates only the branch it takes. A range larger than 100,000 cells is `#NUM!`. Errors are `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#CYCLE!`, and `#NUM!`.
+`IF` and `IFERROR` evaluate only the branch they take. `DATE` returns an Excel serial (1 is 1900-01-01), not a formatted day. A range larger than 100,000 cells is `#NUM!`. Errors are `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#N/A`, `#CYCLE!`, and `#NUM!`.
 
 Argument separator is `,` or `;`. Decimal point in a formula is `.`. A literal cell may also use the desktop's decimal mark.
 

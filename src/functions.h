@@ -16,6 +16,9 @@ struct FunctionCall {
     std::function<bool(int index)> isRange;
     // Visits a value or every cell of a range. Returns the first error, or empty.
     std::function<SheetValue(int index, const std::function<void(const SheetValue &)> &visit)> each;
+    // A value is 1 by 1. Offsets below are 0-based from the top-left of a range.
+    std::function<bool(int index, int *rows, int *columns)> shape;
+    std::function<SheetValue(int index, int row, int column)> at;
 };
 
 using SheetFunction = std::function<SheetValue(const FunctionCall &call)>;

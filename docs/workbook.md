@@ -65,7 +65,7 @@ const bool registered = [] {
 }
 ```
 
-Built-ins (`SUM`, `IF`, `AND`, `OR`, `NOT`, `ROUND`, `ABS`, `INT`, and the rest of that list) are matched first. Do not re-register those names. A function that needs lazy arguments or a range as a range, the way `IF` and `SUM` do, uses `call.each` for ranges and `call.valueAt` for values. `IF`'s short-circuit stays in the engine.
+Built-ins (`SUM`, `IF`, `AND`, `OR`, `NOT`, `ROUND`, `ABS`, `INT`, and the rest of that list) are matched first. Do not re-register those names. A function that needs lazy arguments or a range as a range, the way `IF` and `SUM` do, uses `call.each` for ranges and `call.valueAt` for values. `call.shape` and `call.at` address a cell inside a range. `IF`'s short-circuit stays in the engine: do not call `valueAt` on an argument you do not want evaluated.
 
 Every visible string is `tr()` or `qsTr()`, and `src/i18n/en.json` lists it. Add the Danish line in `da.json` too.
 

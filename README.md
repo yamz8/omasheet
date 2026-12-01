@@ -44,9 +44,9 @@ Typing replaces the current cell. Enter commits and moves down. A sheet with uns
 
 ## Formulas
 
-`=B2*C2`, `=SUM(A1:A10)`, `=AVERAGE(B2:B9)`, `=IF(A1>10, "high", "low")`. Also `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `AND`, `OR`, `NOT`. A range is `A1:B3`. Text joins with `&`. Comparisons are `= <> < > <= >=`.
+`=B2*C2`, `=SUM(A1:A10)`, `=AVERAGE(B2:B9)`, `=IF(A1>10, "high", "low")`. Also `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `AND`, `OR`, `NOT`. Text: `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`. Dates: `TODAY`, `DATE`, `YEAR`, `MONTH`, `DAY` (a date is an Excel serial number; format the cell as date to see it as a day). Lookup: `INDEX`, `MATCH`, `XLOOKUP`. Conditions: `SUMIF`, `COUNTIF`, `IFERROR`. A range is `A1:B3`. Text joins with `&`. Comparisons are `= <> < > <= >=`.
 
-Errors stay as formula tokens: `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#CYCLE!`, `#NUM!`.
+Errors stay as formula tokens: `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#N/A`, `#CYCLE!`, `#NUM!`.
 
 ## Files
 

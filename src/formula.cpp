@@ -243,7 +243,9 @@ private:
         while (i < s.size() && (s.at(i).isLetter() || s.at(i) == '/' || s.at(i) == '!' || s.at(i) == '?'))
             ++i;
         const QString code = s.mid(start, i - start).toUpper();
-        if (!code.startsWith('#') || !(code.endsWith('!') || code.endsWith('?')))
+        // #N/A is the only error token that does not end in ! or ?.
+        if (!code.startsWith('#')
+            || !(code == QLatin1String("#N/A") || code.endsWith('!') || code.endsWith('?')))
             return broken(QStringLiteral("#VALUE!"));
         return errExpr(code);
     }
@@ -634,6 +636,34 @@ private:
         call.isRange = [&](int index) { return e.args.at(index).kind == Kind::Range; };
         call.each = [&](int index, const std::function<void(const SheetValue &)> &visit) {
             return each(e.args.at(index), visit);
+        };
+        call.shape = [&](int index, int *rows, int *columns) {
+            if (!rows || !columns || index < 0 || index >= e.args.size())
+                return false;
+            const Expr &arg = e.args.at(index);
+            if (arg.kind != Kind::Range) {
+                *rows = 1;
+                *columns = 1;
+                return true;
+            }
+            *rows = std::abs(arg.row2 - arg.row) + 1;
+            *columns = std::abs(arg.column2 - arg.column) + 1;
+            return true;
+        };
+        call.at = [&](int index, int row, int column) {
+            if (index < 0 || index >= e.args.size())
+                return SheetValue::error(QStringLiteral("#VALUE!"));
+            const Expr &arg = e.args.at(index);
+            if (arg.kind != Kind::Range) {
+                if (row != 0 || column != 0)
+                    return SheetValue::error(QStringLiteral("#REF!"));
+                return eval(arg);
+            }
+            const int height = std::abs(arg.row2 - arg.row) + 1;
+            const int width = std::abs(arg.column2 - arg.column) + 1;
+            if (row < 0 || column < 0 || row >= height || column >= width)
+                return SheetValue::error(QStringLiteral("#REF!"));
+            return cell(std::min(arg.row, arg.row2) + row, std::min(arg.column, arg.column2) + column);
         };
         SheetValue registered;
         if (callSheetFunction(name, call, &registered))
