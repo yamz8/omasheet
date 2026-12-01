@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include "formats.h"
+#include "xls.h"
 #include "xlsx.h"
 
 #include <QClipboard>
@@ -13,6 +14,8 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
+
+#include <algorithm>
 
 namespace {
 
@@ -100,6 +103,7 @@ QString csvField(const QString &value, bool guard) {
 Backend::Backend(QObject *parent) : QAbstractTableModel(parent) {
     // Keeps the Excel reader linked in. A static library would otherwise drop it.
     registerXlsxReader();
+    registerXlsReader();
     resetSheet();
     m_savedBook = m_book;
 }
@@ -176,14 +180,18 @@ QString Backend::selectionStatus() const {
     const Box box = selection();
     double sum = 0;
     int numbers = 0;
-    for (int row = box.top; row <= box.bottom; ++row) {
-        for (int column = box.left; column <= box.right; ++column) {
-            const SheetValue value = valueAt(row, column);
-            if (value.type != SheetValue::Number)
-                continue;
-            sum += value.number;
-            ++numbers;
-        }
+    // Walk stored cells, not every coordinate. Select-all on a 10000-row sheet
+    // would otherwise evaluate millions of empty cells on each status update.
+    for (auto it = cells().cbegin(); it != cells().cend(); ++it) {
+        const int row = rowOf(it.key());
+        const int column = columnOf(it.key());
+        if (row < box.top || row > box.bottom || column < box.left || column > box.right)
+            continue;
+        const SheetValue value = valueAt(row, column);
+        if (value.type != SheetValue::Number)
+            continue;
+        sum += value.number;
+        ++numbers;
     }
     const QString count = tr("%Ln cells", "", selectionCount());
     if (numbers == 0)
@@ -364,6 +372,15 @@ void Backend::setCell(int row, int column, const QString &text) {
 
 QString Backend::cellRaw(int row, int column) const {
     return rawAt(row, column);
+}
+
+QList<QPair<int, int>> Backend::filledCells() const {
+    QList<QPair<int, int>> found;
+    found.reserve(cells().size());
+    for (auto it = cells().cbegin(); it != cells().cend(); ++it)
+        found.append({rowOf(it.key()), columnOf(it.key())});
+    std::sort(found.begin(), found.end());
+    return found;
 }
 
 QString Backend::cellDisplay(int row, int column) const {
@@ -570,7 +587,7 @@ bool Backend::openPath(const QString &path) {
     }
     QString error;
     const QString suffix = QFileInfo(path).suffix().toLower();
-    if (suffix == QLatin1String("xls") || suffix == QLatin1String("xlsb")) {
+    if (suffix == QLatin1String("xlsb")) {
         setNotice(Notice::Failed, tr("Omasheet opens .xlsx, not %1").arg(QStringLiteral(".") + suffix));
         return false;
     }
@@ -604,7 +621,7 @@ bool Backend::openPath(const QString &path) {
     m_path = path;
     // Excel is an import. Saving in place would drop charts and macros, so the
     // next save asks for an Omasheet file and leaves the original alone.
-    m_ownsFile = suffix != QLatin1String("xlsx") && suffix != QLatin1String("xlsm");
+    m_ownsFile = suffix != QLatin1String("xlsx") && suffix != QLatin1String("xlsm") && suffix != QLatin1String("xls");
     m_openNotes = m_ownsFile ? QStringList() : takeImportNotes(&m_book);
     if (m_book.versionRead == 1 && !m_book.sheets.isEmpty())
         m_book.sheets[0].name = QFileInfo(path).completeBaseName();
@@ -1282,12 +1299,28 @@ bool Backend::findNext(const QString &query, bool forward) {
     const QString needle = query.trimmed().toLower();
     if (needle.isEmpty() || m_rows < 1 || m_columns < 1)
         return false;
-    const int total = m_rows * m_columns;
-    const int start = m_currentRow * m_columns + m_currentColumn;
-    for (int step = 1; step <= total; ++step) {
-        const int pos = forward ? (start + step) % total : (start - step + total) % total;
-        const int row = pos / m_columns;
-        const int column = pos % m_columns;
+    // Empty cells cannot match, and a full scan of a 10000 by 256 grid is a
+    // freeze. Filled cells are already in row then column order.
+    const QList<QPair<int, int>> filled = filledCells();
+    if (filled.isEmpty()) {
+        report(tr("Not found"));
+        return false;
+    }
+    const QPair<int, int> here(m_currentRow, m_currentColumn);
+    int begin = 0;
+    if (forward) {
+        begin = std::upper_bound(filled.cbegin(), filled.cend(), here) - filled.cbegin();
+        if (begin == filled.size())
+            begin = 0;
+    } else {
+        begin = std::lower_bound(filled.cbegin(), filled.cend(), here) - filled.cbegin() - 1;
+        if (begin < 0)
+            begin = filled.size() - 1;
+    }
+    for (int n = 0; n < filled.size(); ++n) {
+        const int i = forward ? (begin + n) % filled.size() : (begin - n + filled.size()) % filled.size();
+        const int row = filled.at(i).first;
+        const int column = filled.at(i).second;
         const QString raw = rawAt(row, column);
         const QString shown = cellDisplay(row, column);
         if (!raw.toLower().contains(needle) && !shown.toLower().contains(needle))

@@ -130,18 +130,11 @@ int runCli(const QStringList &arguments) {
             return fail(sheet.status());
         QJsonObject cells;
         QString text;
-        int rows = 0;
-        int columns = 0;
-        for (int row = 0; row < 200; ++row) {
-            for (int column = 0; column < 52; ++column) {
-                const QString raw = sheet.cellRaw(row, column);
-                if (raw.isEmpty())
-                    continue;
-                rows = qMax(rows, row + 1);
-                columns = qMax(columns, column + 1);
-                cells.insert(addressOf(row, column), cellJson(sheet, row, column));
-                text += addressOf(row, column) + '\t' + sheet.cellDisplay(row, column) + '\n';
-            }
+        for (const auto &cell : sheet.filledCells()) {
+            const int row = cell.first;
+            const int column = cell.second;
+            cells.insert(addressOf(row, column), cellJson(sheet, row, column));
+            text += addressOf(row, column) + '\t' + sheet.cellDisplay(row, column) + '\n';
         }
         if (parser.isSet(QStringLiteral("json"))) {
             printOut(QString::fromUtf8(

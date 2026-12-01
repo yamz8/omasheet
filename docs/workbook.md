@@ -38,7 +38,7 @@ A cell may be a string, which means that raw text and the general format. Unknow
 
 Column widths are pixels. A missing width is 112. `freezeRows` and `freezeColumns` are how many header rows or columns stay put. The window pins those. Ctrl+Shift+F sets them from the current cell.
 
-Limits: 200 rows, 52 columns, counting from 0.
+Limits: 10000 rows, 256 columns, counting from 0.
 
 ## Add a function
 
@@ -83,7 +83,7 @@ Set the cell's format with `Backend::setCellFormat`. Display goes through `forma
 
 ## Add an importer
 
-`.xlsx` and `.xlsm` are already read and written in `src/xlsx.cpp`. Do not add a second one. Another suffix registers the same way:
+`.xlsx` and `.xlsm` are already read and written in `src/xlsx.cpp`. `.xls` is read in `src/xls.cpp`. Do not add a second reader for those suffixes. Another suffix registers the same way:
 
 ```cpp
 registerWorkbookReader(QStringLiteral("ods"), [](const QString &, const QByteArray &bytes, Workbook *book, WorkbookError *error) {

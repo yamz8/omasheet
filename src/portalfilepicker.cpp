@@ -75,11 +75,13 @@ PortalFileFilter sheetFilter() {
 
 PortalFileFilter openSheetFilter() {
     return {PortalFilePicker::tr("Sheet files"),
-            {{0, QStringLiteral("*.omasheet")}, {0, QStringLiteral("*.csv")}, {0, QStringLiteral("*.xlsx")}}};
+            {{0, QStringLiteral("*.omasheet")}, {0, QStringLiteral("*.csv")}, {0, QStringLiteral("*.xlsx")},
+             {0, QStringLiteral("*.xls")}}};
 }
 
 PortalFileFilter excelFilter() {
-    return {PortalFilePicker::tr("Excel files"), {{0, QStringLiteral("*.xlsx")}}};
+    return {PortalFilePicker::tr("Excel files"),
+            {{0, QStringLiteral("*.xlsx")}, {0, QStringLiteral("*.xls")}}};
 }
 
 PortalFileFilter csvFilter() {

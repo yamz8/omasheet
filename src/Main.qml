@@ -531,44 +531,43 @@ ApplicationWindow {
                         }
                     }
 
-                    Flickable {
+                    // A list, not one item per row. A sheet can be 10000 rows, and a
+                    // Repeater would build every number before the first paint.
+                    ListView {
+                        id: rowHeads
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.topMargin: win.cellH
                         anchors.bottom: parent.bottom
-                        contentY: table.contentY
-                        contentHeight: Math.max(backend.gridRows * win.cellH, table.contentHeight)
+                        model: backend.gridRows
                         interactive: false
                         clip: true
-
-                        Column {
-                            Repeater {
-                                model: backend.gridRows
-                                delegate: Rectangle {
-                                    required property int index
-                                    objectName: index === 0 ? "rowHead0" : ""
-                                    width: win.headW
-                                    height: win.cellH
-                                    readonly property bool current: index === backend.currentRow
-                                    readonly property bool inSelection: index >= Math.min(backend.anchorRow, backend.currentRow)
-                                            && index <= Math.max(backend.anchorRow, backend.currentRow)
-                                            && backend.anchorColumn !== backend.currentColumn
-                                    color: current ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.16)) : win.wash(0.06)
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: index + 1
-                                        font.pixelSize: 12
-                                        color: current ? theme.accentForeground : theme.foreground
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: {
-                                            win.commitPending()
-                                            backend.selectRow(index)
-                                            keys.forceActiveFocus()
-                                        }
-                                    }
+                        reuseItems: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        contentY: table.contentY
+                        delegate: Rectangle {
+                            required property int index
+                            objectName: index === 0 ? "rowHead0" : ""
+                            width: win.headW
+                            height: win.cellH
+                            readonly property bool current: index === backend.currentRow
+                            readonly property bool inSelection: index >= Math.min(backend.anchorRow, backend.currentRow)
+                                    && index <= Math.max(backend.anchorRow, backend.currentRow)
+                                    && backend.anchorColumn !== backend.currentColumn
+                            color: current ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.16)) : win.wash(0.06)
+                            Label {
+                                anchors.centerIn: parent
+                                text: index + 1
+                                font.pixelSize: 12
+                                color: current ? theme.accentForeground : theme.foreground
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    win.commitPending()
+                                    backend.selectRow(index)
+                                    keys.forceActiveFocus()
                                 }
                             }
                         }

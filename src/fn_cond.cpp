@@ -113,7 +113,44 @@ int numberOrder(double cell, double target) {
     return cell < target ? -1 : 1;
 }
 
-// "*" is a literal asterisk. There are no wildcards.
+// Excel wildcards: * is any run of characters, ? is one character, ~ escapes the next.
+bool wildcardMatch(const QString &text, const QString &pattern, int textAt, int patternAt) {
+    while (patternAt < pattern.size()) {
+        const QChar mark = pattern.at(patternAt);
+        if (mark == QLatin1Char('~') && patternAt + 1 < pattern.size()) {
+            if (textAt >= text.size() || text.at(textAt).toLower() != pattern.at(patternAt + 1).toLower())
+                return false;
+            ++textAt;
+            patternAt += 2;
+            continue;
+        }
+        if (mark == QLatin1Char('*')) {
+            for (int rest = text.size(); rest >= textAt; --rest) {
+                if (wildcardMatch(text, pattern, rest, patternAt + 1))
+                    return true;
+            }
+            return false;
+        }
+        if (mark == QLatin1Char('?')) {
+            if (textAt >= text.size())
+                return false;
+            ++textAt;
+            ++patternAt;
+            continue;
+        }
+        if (textAt >= text.size() || text.at(textAt).toLower() != mark.toLower())
+            return false;
+        ++textAt;
+        ++patternAt;
+    }
+    return textAt == text.size();
+}
+
+bool textMatches(const QString &cell, const QString &pattern) {
+    // Always the wildcard reader, so "~*" is a literal star and not the two characters.
+    return wildcardMatch(cell, pattern, 0, 0);
+}
+
 Criteria criteriaOf(const SheetValue &value) {
     Criteria criteria;
     if (value.type == SheetValue::Number) {
@@ -163,14 +200,18 @@ bool matches(const SheetValue &cell, const Criteria &criteria) {
     case Criteria::Empty:
         return cell.type == SheetValue::Empty;
     case Criteria::Text:
-        return cell.type == SheetValue::Text
-            && QString::compare(cell.text, criteria.text, Qt::CaseInsensitive) == 0;
+        return cell.type == SheetValue::Text && textMatches(cell.text, criteria.text);
     case Criteria::NumberCompare:
         return cell.type == SheetValue::Number && std::isfinite(cell.number)
             && holds(numberOrder(cell.number, criteria.number), criteria.relation);
     case Criteria::TextCompare:
-        return cell.type == SheetValue::Text
-            && holds(QString::compare(cell.text, criteria.text, Qt::CaseInsensitive), criteria.relation);
+        if (cell.type != SheetValue::Text)
+            return false;
+        if (criteria.relation == Relation::Eq)
+            return textMatches(cell.text, criteria.text);
+        if (criteria.relation == Relation::Ne)
+            return !textMatches(cell.text, criteria.text);
+        return holds(QString::compare(cell.text, criteria.text, Qt::CaseInsensitive), criteria.relation);
     }
     return false;
 }

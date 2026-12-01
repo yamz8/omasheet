@@ -68,5 +68,5 @@ QByteArray writeWorkbook(const Workbook &book);
 bool readWorkbook(const QByteArray &bytes, Workbook *book, WorkbookError *error);
 
 constexpr int kDefaultColumnWidth = 112;
-constexpr int kMaxSheetRows = 200;
-constexpr int kMaxSheetColumns = 52;
+constexpr int kMaxSheetRows = 10000;
+constexpr int kMaxSheetColumns = 256;

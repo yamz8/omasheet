@@ -23,9 +23,14 @@
 #include "functions.h"
 #include "theme.h"
 #include "translator.h"
+#include "xls.h"
 #include "xlsx.h"
 
+#include <QProcess>
+
 #include <QtCore/private/qzipwriter_p.h>
+
+#include <cstring>
 
 namespace {
 
@@ -179,6 +184,367 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
         }
     }
     return found;
+}
+
+void append16(QByteArray *out, quint16 value) {
+    out->append(char(value & 0xFF));
+    out->append(char(value >> 8));
+}
+
+void append32(QByteArray *out, quint32 value) {
+    append16(out, quint16(value & 0xFFFF));
+    append16(out, quint16(value >> 16));
+}
+
+void appendF64(QByteArray *out, double value) {
+    quint64 bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    for (int i = 0; i < 8; ++i)
+        out->append(char((bits >> (8 * i)) & 0xFF));
+}
+
+QByteArray biff(quint16 kind, const QByteArray &body) {
+    QByteArray out;
+    append16(&out, kind);
+    append16(&out, quint16(body.size()));
+    out += body;
+    return out;
+}
+
+QByteArray bof(quint16 type) {
+    QByteArray body(16, 0);
+    body[0] = char(0x00);
+    body[1] = char(0x06);
+    body[2] = char(type & 0xFF);
+    body[3] = char(type >> 8);
+    return biff(0x0809, body);
+}
+
+QByteArray sheetEof() { return biff(0x000A, {}); }
+
+QByteArray xfRecord(int formatId) {
+    QByteArray body(20, 0);
+    body[2] = char(formatId & 0xFF);
+    body[3] = char(formatId >> 8);
+    return biff(0x00E0, body);
+}
+
+QByteArray boundsheet(quint32 position, const QString &name, bool wide) {
+    QByteArray body;
+    append32(&body, position);
+    body.append(char(0));
+    body.append(char(0));
+    body.append(char(name.size()));
+    body.append(char(wide ? 1 : 0));
+    if (wide) {
+        for (const QChar ch : name) {
+            body.append(char(ch.unicode() & 0xFF));
+            body.append(char(ch.unicode() >> 8));
+        }
+    } else {
+        body += name.toLatin1();
+    }
+    return biff(0x0085, body);
+}
+
+QByteArray numberCell(int row, int column, int xf, double value) {
+    QByteArray body;
+    append16(&body, quint16(row));
+    append16(&body, quint16(column));
+    append16(&body, quint16(xf));
+    appendF64(&body, value);
+    return biff(0x0203, body);
+}
+
+QByteArray rkCell(int row, int column, int xf, int value) {
+    QByteArray body;
+    append16(&body, quint16(row));
+    append16(&body, quint16(column));
+    append16(&body, quint16(xf));
+    append32(&body, quint32(value << 2) | 0x2);
+    return biff(0x027E, body);
+}
+
+QByteArray labelCell(int row, int column, const QString &text) {
+    QByteArray body;
+    append16(&body, quint16(row));
+    append16(&body, quint16(column));
+    append16(&body, 0);
+    append16(&body, quint16(text.size()));
+    body.append(char(0));
+    body += text.toLatin1();
+    return biff(0x0204, body);
+}
+
+QByteArray labelSst(int row, int column, quint32 index) {
+    QByteArray body;
+    append16(&body, quint16(row));
+    append16(&body, quint16(column));
+    append16(&body, 0);
+    append32(&body, index);
+    return biff(0x00FD, body);
+}
+
+QByteArray ptgRef(int row, int column) {
+    QByteArray token;
+    token.append(char(0x44));
+    append16(&token, quint16(row));
+    append16(&token, quint16(column) | 0xC000);
+    return token;
+}
+
+QByteArray ptgArea(int row1, int column1, int row2, int column2) {
+    QByteArray token;
+    token.append(char(0x45));
+    append16(&token, quint16(row1));
+    append16(&token, quint16(row2));
+    append16(&token, quint16(column1) | 0xC000);
+    append16(&token, quint16(column2) | 0xC000);
+    return token;
+}
+
+QByteArray mulrk(int row, int first, int last) {
+    QByteArray body;
+    append16(&body, quint16(row));
+    append16(&body, quint16(first));
+    append16(&body, 0);
+    append32(&body, quint32(4 << 2) | 0x2);
+    append16(&body, 0);
+    append32(&body, quint32(5 << 2) | 0x2);
+    append16(&body, quint16(last));
+    return biff(0x00BD, body);
+}
+
+QByteArray boolCell(int row, int column) {
+    QByteArray body;
+    append16(&body, quint16(row));
+    append16(&body, quint16(column));
+    append16(&body, 0);
+    body.append(char(1));
+    body.append(char(0));
+    return biff(0x0205, body);
+}
+
+QByteArray oleWrap(const QList<QPair<QString, QByteArray>> &streams, bool mini) {
+    constexpr int sector = 512;
+    constexpr int miniSize = 64;
+    struct Item {
+        QString name;
+        QByteArray data;
+        quint32 start = 0xFFFFFFFE;
+    };
+    QVector<Item> items;
+    for (const auto &stream : streams) {
+        Item item;
+        item.name = stream.first;
+        item.data = stream.second;
+        items.append(item);
+    }
+
+    QByteArray miniBlob;
+    QByteArray miniFatBytes;
+    if (mini) {
+        int miniSector = 0;
+        for (Item &item : items) {
+            const int count = qMax(1, (item.data.size() + miniSize - 1) / miniSize);
+            item.start = quint32(miniSector);
+            QByteArray padded(count * miniSize, 0);
+            padded.replace(0, item.data.size(), item.data);
+            miniBlob += padded;
+            for (int i = 0; i < count; ++i)
+                append32(&miniFatBytes, i + 1 == count ? 0xFFFFFFFEu : quint32(miniSector + i + 1));
+            miniSector += count;
+        }
+    }
+
+    int nextSector = 2;
+    quint32 miniFatSector = 0xFFFFFFFE;
+    quint32 miniContainer = 0xFFFFFFFE;
+    int containerCount = 0;
+    if (mini) {
+        miniFatSector = quint32(nextSector++);
+        miniContainer = quint32(nextSector);
+        containerCount = qMax(1, (miniBlob.size() + sector - 1) / sector);
+        nextSector += containerCount;
+    } else {
+        for (Item &item : items) {
+            const int count = qMax(1, (item.data.size() + sector - 1) / sector);
+            item.start = quint32(nextSector);
+            nextSector += count;
+        }
+    }
+
+    QByteArray fat(sector, char(0xFF));
+    auto setFat = [&](int index, quint32 value) {
+        fat[index * 4] = char(value & 0xFF);
+        fat[index * 4 + 1] = char((value >> 8) & 0xFF);
+        fat[index * 4 + 2] = char((value >> 16) & 0xFF);
+        fat[index * 4 + 3] = char((value >> 24) & 0xFF);
+    };
+    setFat(0, 0xFFFFFFFD);
+    setFat(1, 0xFFFFFFFE);
+    if (mini) {
+        setFat(int(miniFatSector), 0xFFFFFFFE);
+        for (int i = 0; i < containerCount; ++i) {
+            const int id = int(miniContainer) + i;
+            setFat(id, i + 1 == containerCount ? 0xFFFFFFFEu : quint32(id + 1));
+        }
+    } else {
+        for (const Item &item : items) {
+            const int count = qMax(1, (item.data.size() + sector - 1) / sector);
+            for (int i = 0; i < count; ++i) {
+                const int id = int(item.start) + i;
+                setFat(id, i + 1 == count ? 0xFFFFFFFEu : quint32(id + 1));
+            }
+        }
+    }
+
+    QByteArray directory(sector, 0);
+    auto entry = [&](int index, const QString &name, int type, quint32 start, quint64 size, quint32 child) {
+        const int at = index * 128;
+        int n = 0;
+        for (const QChar ch : name) {
+            directory[at + n] = char(ch.unicode() & 0xFF);
+            directory[at + n + 1] = char((ch.unicode() >> 8) & 0xFF);
+            n += 2;
+        }
+        directory[at + n] = 0;
+        directory[at + n + 1] = 0;
+        n += 2;
+        directory[at + 64] = char(n & 0xFF);
+        directory[at + 65] = char((n >> 8) & 0xFF);
+        directory[at + 66] = char(type);
+        directory[at + 67] = 1;
+        auto put = [&](int offset, quint32 value) {
+            directory[at + offset] = char(value & 0xFF);
+            directory[at + offset + 1] = char((value >> 8) & 0xFF);
+            directory[at + offset + 2] = char((value >> 16) & 0xFF);
+            directory[at + offset + 3] = char((value >> 24) & 0xFF);
+        };
+        put(68, 0xFFFFFFFF);
+        put(72, 0xFFFFFFFF);
+        put(76, child);
+        put(116, start);
+        put(120, quint32(size & 0xFFFFFFFFu));
+        put(124, quint32(size >> 32));
+    };
+    entry(0, QStringLiteral("Root Entry"), 5, mini ? miniContainer : 0xFFFFFFFEu, mini ? quint64(miniBlob.size()) : 0,
+          items.isEmpty() ? 0xFFFFFFFFu : 1u);
+    for (int i = 0; i < items.size(); ++i)
+        entry(i + 1, items.at(i).name, 2, items.at(i).start, quint64(items.at(i).data.size()), 0xFFFFFFFF);
+
+    QByteArray header(sector, 0);
+    const unsigned char magic[] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+    for (int i = 0; i < 8; ++i)
+        header[i] = char(magic[i]);
+    auto put16 = [&](int at, quint16 value) {
+        header[at] = char(value & 0xFF);
+        header[at + 1] = char((value >> 8) & 0xFF);
+    };
+    auto put32 = [&](int at, quint32 value) {
+        put16(at, quint16(value & 0xFFFF));
+        put16(at + 2, quint16(value >> 16));
+    };
+    put16(0x18, 0x003E);
+    put16(0x1A, 3);
+    put16(0x1C, 0xFFFE);
+    put16(0x1E, 9);
+    put16(0x20, 6);
+    put32(0x2C, 1);
+    put32(0x30, 1);
+    put32(0x38, 4096);
+    put32(0x3C, mini ? miniFatSector : 0xFFFFFFFEu);
+    put32(0x40, mini ? 1u : 0u);
+    put32(0x44, 0xFFFFFFFE);
+    put32(0x4C, 0);
+
+    QByteArray file = header + fat + directory;
+    if (mini) {
+        QByteArray fatSector(sector, 0);
+        fatSector.replace(0, qMin(miniFatBytes.size(), sector), miniFatBytes);
+        file += fatSector;
+        QByteArray container(containerCount * sector, 0);
+        container.replace(0, qMin(miniBlob.size(), container.size()), miniBlob);
+        file += container;
+    } else {
+        for (const Item &item : items) {
+            const int count = qMax(1, (item.data.size() + sector - 1) / sector);
+            QByteArray padded(count * sector, 0);
+            padded.replace(0, item.data.size(), item.data);
+            file += padded;
+        }
+    }
+    return file;
+}
+
+QByteArray formulaCell(int row, int column, double cached, const QByteArray &tokens) {
+    QByteArray body(22 + tokens.size(), 0);
+    body[0] = char(row & 0xFF);
+    body[1] = char(row >> 8);
+    body[2] = char(column & 0xFF);
+    body[3] = char(column >> 8);
+    quint64 bits = 0;
+    memcpy(&bits, &cached, sizeof(bits));
+    for (int i = 0; i < 8; ++i)
+        body[6 + i] = char((bits >> (8 * i)) & 0xFF);
+    body[20] = char(tokens.size() & 0xFF);
+    body[21] = char(tokens.size() >> 8);
+    for (int i = 0; i < tokens.size(); ++i)
+        body[22 + i] = tokens.at(i);
+    return biff(0x0006, body);
+}
+
+// A tiny Excel 97 file: two sheets, a shared string split across CONTINUE, a
+// formula, and one cell past the sheet limit. mini stores the workbook in the
+// small-stream area, which is how a real short .xls is packed.
+QByteArray legacyXls(bool mini, bool macros, double dateSerial) {
+    QByteArray sst;
+    append32(&sst, 2);
+    append32(&sst, 2);
+    append16(&sst, 10);
+    sst.append(char(0));
+    sst += "Hello";
+    QByteArray continued;
+    continued.append(char(0));
+    continued += "World";
+    const QString cafe = QStringLiteral("Café");
+    append16(&continued, quint16(cafe.size()));
+    continued.append(char(1));
+    for (const QChar ch : cafe) {
+        continued.append(char(ch.unicode() & 0xFF));
+        continued.append(char(ch.unicode() >> 8));
+    }
+    const QByteArray shared = biff(0x00FC, sst) + biff(0x003C, continued);
+    const QByteArray styles = xfRecord(0) + xfRecord(9) + xfRecord(7) + xfRecord(14);
+
+    QByteArray add = ptgRef(0, 1) + ptgRef(0, 2);
+    add.append(char(0x03));
+    QByteArray greater = ptgRef(0, 1) + ptgRef(0, 2);
+    greater.append(char(0x0D));
+    QByteArray sum = ptgArea(0, 1, 0, 2);
+    sum.append(char(0x19));
+    sum.append(char(0x10));
+    sum.append(char(0));
+    sum.append(char(0));
+
+    const QByteArray budget = bof(0x0010) + labelSst(0, 0, 0) + labelSst(1, 0, 1) + numberCell(0, 1, 0, 5)
+                              + rkCell(0, 2, 0, 3) + mulrk(0, 3, 4) + boolCell(0, 5) + formulaCell(0, 6, 8, add)
+                              + formulaCell(0, 7, 1, greater) + formulaCell(0, 8, 9, QByteArray(1, 0x23))
+                              + formulaCell(0, 9, 8, sum) + numberCell(0, 10, 1, 0.5) + numberCell(0, 11, 2, 10)
+                              + numberCell(0, 12, 3, dateSerial) + labelCell(0, 13, "Plain") + numberCell(9999, 0, 0, 42)
+                              + numberCell(10000, 0, 0, 99) + sheetEof();
+    const QByteArray chart = bof(0x0020) + numberCell(0, 0, 0, 77) + sheetEof();
+    const QByteArray notes = bof(0x0010) + labelCell(0, 0, "Second") + sheetEof();
+    const int budgetAt = bof(0x0005).size() + styles.size() + shared.size() + boundsheet(0, "Budget", false).size()
+                         + boundsheet(0, cafe, true).size() + sheetEof().size();
+    const int notesAt = budgetAt + budget.size() + chart.size();
+    const QByteArray stream = bof(0x0005) + styles + shared + boundsheet(quint32(budgetAt), "Budget", false)
+                              + boundsheet(quint32(notesAt), cafe, true) + sheetEof() + budget + chart + notes;
+
+    QList<QPair<QString, QByteArray>> streams{{QStringLiteral("Workbook"), stream}};
+    if (macros)
+        streams.append({QStringLiteral("_VBA_PROJECT_CUR"), QByteArrayLiteral("vba")});
+    return oleWrap(streams, mini);
 }
 
 class FakePicker : public FilePicker {
@@ -554,7 +920,7 @@ private slots:
         QVERIFY(write(old, "not a workbook"));
         Backend refused;
         QVERIFY(!refused.openPath(old));
-        QVERIFY(refused.status().contains(".xls"));
+        QVERIFY(refused.status().contains("Not an Omasheet file"));
     }
 
     void excelKeepsSharedStringsAndSaysWhatItSkipped() {
@@ -577,7 +943,8 @@ private slots:
              QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                                "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
                                "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\"><f>Sheet2!A1</f></c></row>"
-                               "<row r=\"201\"><c r=\"A201\"><v>9</v></c></row></sheetData>"
+                               "<row r=\"201\"><c r=\"A201\"><v>8</v></c></row>"
+                                "<row r=\"10001\"><c r=\"A10001\"><v>9</v></c></row></sheetData>"
                                "<mergeCells><mergeCell ref=\"A1:B1\"/></mergeCells></worksheet>")},
             {QStringLiteral("xl/charts/chart1.xml"), QByteArrayLiteral("<chart/>")},
             {QStringLiteral("xl/vbaProject.bin"), QByteArrayLiteral("vba")},
@@ -588,7 +955,8 @@ private slots:
         QCOMPARE(error, WorkbookError::None);
         QCOMPARE(book.sheets.at(0).cells.value(cellKey(0, 0)).raw, "Hello");
         QVERIFY(book.sheets.at(0).cells.value(cellKey(0, 1)).raw.contains("Sheet2!A1"));
-        QVERIFY(!book.sheets.at(0).cells.contains(cellKey(200, 0)));
+        QCOMPARE(book.sheets.at(0).cells.value(cellKey(200, 0)).raw, "8");
+        QVERIFY(!book.sheets.at(0).cells.contains(cellKey(10000, 0)));
         const QStringList notes = takeImportNotes(&book);
         QVERIFY(notes.contains("charts"));
         QVERIFY(notes.contains("macros"));
@@ -724,6 +1092,142 @@ private slots:
         QCOMPARE(sheet.freezeRows(), 1);
         sheet.toggleFreeze();
         QCOMPARE(sheet.freezeRows(), 0);
+    }
+
+    void wildcardsClosestMatchAndALargerSheet() {
+        QLocale::setDefault(QLocale::C);
+        Backend sheet;
+        sheet.setCell(0, 0, "Apple");
+        sheet.setCell(1, 0, "apricot");
+        sheet.setCell(2, 0, "Pear");
+        sheet.setCell(3, 0, "*");
+        sheet.setCell(0, 1, "1");
+        sheet.setCell(1, 1, "2");
+        sheet.setCell(2, 1, "4");
+        sheet.setCell(3, 1, "8");
+        sheet.setCell(4, 0, "=SUMIF(A1:A4, \"Ap*\", B1:B4)");
+        sheet.setCell(4, 1, "=COUNTIF(A1:A4, \"?pple\")");
+        sheet.setCell(4, 2, "=SUMIF(A1:A4, \"~*\", B1:B4)");
+        sheet.setCell(4, 3, "=COUNTIF(A1:A4, \"<>Ap*\")");
+        sheet.setCell(9, 0, "=COUNTIF(A1:A3, \"=Ap*\")");
+        QCOMPARE(sheet.cellDisplay(4, 0), "3");
+        QCOMPARE(sheet.cellDisplay(4, 1), "1");
+        QCOMPARE(sheet.cellDisplay(4, 2), "8");
+        QCOMPARE(sheet.cellDisplay(4, 3), "2");
+        QCOMPARE(sheet.cellDisplay(9, 0), "2");
+
+        sheet.setCell(5, 0, "10");
+        sheet.setCell(6, 0, "14");
+        sheet.setCell(7, 0, "30");
+        sheet.setCell(8, 0, "=MATCH(12, A6:A8, 1)");
+        sheet.setCell(8, 1, "=MATCH(12, A6:A8, -1)");
+        sheet.setCell(8, 2, "=MATCH(12, A6:A8, 0)");
+        sheet.setCell(8, 3, "=MATCH(12, A6:A8)");
+        QCOMPARE(sheet.cellDisplay(8, 0), "1");
+        QCOMPARE(sheet.cellDisplay(8, 1), "2");
+        QCOMPARE(sheet.cellDisplay(8, 2), "#N/A");
+        QCOMPARE(sheet.cellDisplay(8, 3), "#N/A");
+
+        sheet.setCell(250, 60, "9");
+        sheet.setCell(251, 60, "=BI251*2");
+        QCOMPARE(sheet.cellDisplay(250, 60), "9");
+        QCOMPARE(sheet.cellDisplay(251, 60), "18");
+        sheet.setCell(kMaxSheetRows, 0, "nope");
+        QCOMPARE(sheet.cellRaw(kMaxSheetRows, 0), "");
+        sheet.setCell(kMaxSheetRows - 1, 0, "edge");
+        QCOMPARE(sheet.cellRaw(kMaxSheetRows - 1, 0), "edge");
+
+        QTemporaryDir dir;
+        QString csv;
+        for (int i = 0; i < 201; ++i)
+            csv += "1\n";
+        QVERIFY(write(dir.filePath("rows.csv"), csv.toUtf8()));
+        Backend csvSheet;
+        QVERIFY(csvSheet.openPath(dir.filePath("rows.csv")));
+        QCOMPARE(csvSheet.cellRaw(200, 0), "1");
+        QString huge;
+        for (int i = 0; i < kMaxSheetRows + 1; ++i)
+            huge += "1\n";
+        QVERIFY(write(dir.filePath("huge.csv"), huge.toUtf8()));
+        Backend tooBig;
+        QVERIFY(!tooBig.openPath(dir.filePath("huge.csv")));
+
+        const QString path = dir.filePath("wide.omasheet");
+        Backend wide;
+        wide.setCell(250, 60, "9");
+        wide.setCell(251, 60, "=BI251*2");
+        QVERIFY(wide.saveTo(path));
+        QProcess proc;
+        proc.start(QCoreApplication::applicationDirPath() + "/omasheet", {"eval", path});
+        QVERIFY(proc.waitForFinished(15000));
+        QCOMPARE(proc.exitCode(), 0);
+        const QString output = QString::fromUtf8(proc.readAllStandardOutput());
+        QVERIFY(output.contains(addressOf(250, 60) + "\t9"));
+        QVERIFY(output.contains(addressOf(251, 60) + "\t18"));
+    }
+
+    void legacyXlsOpensAsACopy() {
+        QLocale::setDefault(QLocale::C);
+        const double serial = excelSerial(QDate(2020, 1, 1));
+        for (const bool mini : {false, true}) {
+            Workbook book;
+            WorkbookError error = WorkbookError::None;
+            QVERIFY(readXls(legacyXls(mini, !mini, serial), &book, &error));
+            QCOMPARE(error, WorkbookError::None);
+            QCOMPARE(book.sheets.size(), 2);
+            QCOMPARE(book.sheets.at(0).name, "Budget");
+            QCOMPARE(book.sheets.at(1).name, QStringLiteral("Café"));
+            const Sheet &budget = book.sheets.at(0);
+            QCOMPARE(budget.cells.value(cellKey(0, 0)).raw, "HelloWorld");
+            QCOMPARE(budget.cells.value(cellKey(1, 0)).raw, QStringLiteral("Café"));
+            QCOMPARE(budget.cells.value(cellKey(0, 1)).raw, "5");
+            QCOMPARE(budget.cells.value(cellKey(0, 2)).raw, "3");
+            QCOMPARE(budget.cells.value(cellKey(0, 3)).raw, "4");
+            QCOMPARE(budget.cells.value(cellKey(0, 4)).raw, "5");
+            QCOMPARE(budget.cells.value(cellKey(0, 5)).raw, "TRUE");
+            QVERIFY(budget.cells.value(cellKey(0, 6)).raw.contains("B1"));
+            QVERIFY(budget.cells.value(cellKey(0, 6)).raw.contains("C1"));
+            QVERIFY(budget.cells.value(cellKey(0, 7)).raw.contains(">"));
+            QCOMPARE(budget.cells.value(cellKey(0, 8)).raw, "9");
+            QVERIFY(budget.cells.value(cellKey(0, 9)).raw.contains("SUM"));
+            QCOMPARE(budget.cells.value(cellKey(0, 10)).format, "percent");
+            QCOMPARE(budget.cells.value(cellKey(0, 11)).format, "currency");
+            QCOMPARE(budget.cells.value(cellKey(0, 12)).format, "date");
+            QCOMPARE(budget.cells.value(cellKey(0, 13)).raw, "Plain");
+            QCOMPARE(budget.cells.value(cellKey(9999, 0)).raw, "42");
+            QVERIFY(!budget.cells.contains(cellKey(10000, 0)));
+            QCOMPARE(book.sheets.at(1).cells.value(cellKey(0, 0)).raw, "Second");
+            const QStringList notes = takeImportNotes(&book);
+            QVERIFY(notes.contains("charts"));
+            QVERIFY(notes.contains("truncated"));
+            QCOMPARE(notes.contains("macros"), !mini);
+        }
+
+        QTemporaryDir dir;
+        const QString path = dir.filePath("legacy.xls");
+        QVERIFY(write(path, legacyXls(true, false, serial)));
+        Backend opened;
+        QVERIFY(opened.openPath(path));
+        QVERIFY(!opened.ownsFile());
+        QVERIFY(!opened.save());
+        QVERIFY(opened.suggestedSaveUrl().toLocalFile().endsWith("legacy.omasheet"));
+        QCOMPARE(opened.cellDisplay(0, 0), "HelloWorld");
+        QCOMPARE(opened.cellDisplay(0, 6), "8");
+        QCOMPARE(opened.cellDisplay(0, 7), "TRUE");
+        QCOMPARE(opened.cellDisplay(0, 8), "9");
+        QCOMPARE(opened.cellDisplay(0, 9), "8");
+        QCOMPARE(opened.cellDisplay(0, 10), "50%");
+        QCOMPARE(opened.cellDisplay(0, 11), QLocale().toCurrencyString(10.0));
+        QCOMPARE(opened.cellDisplay(0, 12), QLocale().toString(QDate(2020, 1, 1), QLocale::ShortFormat));
+        opened.setActiveSheet(1);
+        QCOMPARE(opened.cellRaw(0, 0), "Second");
+        QVERIFY(opened.status().contains("charts"));
+        QVERIFY(opened.status().contains("unchanged"));
+
+        QVERIFY(write(path, "not a workbook"));
+        Backend refused;
+        QVERIFY(!refused.openPath(path));
+        QVERIFY(refused.status().contains("Not an Omasheet file"));
     }
 
     void themeFallsBack() {

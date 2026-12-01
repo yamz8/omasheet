@@ -91,16 +91,36 @@ SheetValue indexFn(const FunctionCall &call) {
     return call.at(0, row - 1, column - 1);
 }
 
-SheetValue exactMatchType(const SheetValue &type) {
+// 0 is exact. 1 is the nearest number by distance, not Excel's sorted
+// "largest that is not greater". -1 is the nearest number that is not smaller.
+SheetValue matchTypeOf(const SheetValue &type, int *mode) {
     if (type.isError())
         return type;
-    if (type.type != SheetValue::Number)
+    if (type.type != SheetValue::Number || !std::isfinite(type.number))
         return SheetValue::error(QStringLiteral("#VALUE!"));
-    if (!std::isfinite(type.number))
-        return SheetValue::error(QStringLiteral("#NUM!"));
-    if (std::fabs(type.number) > kNumberTolerance)
+    const int rounded = int(std::trunc(type.number));
+    if (std::fabs(type.number - rounded) > kNumberTolerance || (rounded != -1 && rounded != 0 && rounded != 1))
         return SheetValue::error(QStringLiteral("#VALUE!"));
+    *mode = rounded;
     return SheetValue::empty();
+}
+
+int closestNumber(const FunctionCall &call, int index, bool vertical, int length, double target, bool notSmaller) {
+    int best = -1;
+    double bestScore = 0;
+    for (int i = 0; i < length; ++i) {
+        const SheetValue cell = atOffset(call, index, vertical, i);
+        if (cell.type != SheetValue::Number || !std::isfinite(cell.number))
+            continue;
+        if (notSmaller && cell.number + kNumberTolerance < target)
+            continue;
+        const double score = std::fabs(cell.number - target);
+        if (best < 0 || score + kNumberTolerance < bestScore) {
+            best = i;
+            bestScore = score;
+        }
+    }
+    return best;
 }
 
 SheetValue matchFn(const FunctionCall &call) {
@@ -116,8 +136,9 @@ SheetValue matchFn(const FunctionCall &call) {
         return SheetValue::error(QStringLiteral("#VALUE!"));
     if (rows != 1 && columns != 1)
         return SheetValue::error(QStringLiteral("#N/A"));
+    int mode = 0;
     if (call.argc == 3) {
-        const SheetValue typeError = exactMatchType(call.valueAt(2));
+        const SheetValue typeError = matchTypeOf(call.valueAt(2), &mode);
         if (typeError.isError())
             return typeError;
     }
@@ -126,7 +147,11 @@ SheetValue matchFn(const FunctionCall &call) {
     const int length = vertical ? rows : columns;
     if (length > kMaxRangeCells)
         return SheetValue::error(QStringLiteral("#NUM!"));
-    const int found = findMatch(call, 1, vertical, length, lookup);
+    int found = -1;
+    if (mode == 0 || lookup.type != SheetValue::Number)
+        found = findMatch(call, 1, vertical, length, lookup);
+    else
+        found = closestNumber(call, 1, vertical, length, lookup.number, mode < 0);
     if (found < 0)
         return SheetValue::error(QStringLiteral("#N/A"));
     return SheetValue::fromNumber(found + 1);

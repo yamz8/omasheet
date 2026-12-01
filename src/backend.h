@@ -4,9 +4,10 @@
 #include "workbook.h"
 
 #include <QAbstractTableModel>
-#include <QStringList>
 #include <QHash>
+#include <QPair>
 #include <QSet>
+#include <QStringList>
 #include <QUrl>
 #include <QVector>
 
@@ -109,6 +110,9 @@ public:
     Q_INVOKABLE void setCell(int row, int column, const QString &text);
     Q_INVOKABLE QString cellRaw(int row, int column) const;
     Q_INVOKABLE QString cellDisplay(int row, int column) const;
+    // Filled cells on the active sheet, row then column. The command line uses
+    // this so a cell past the old 200 by 52 corner is still printed.
+    QList<QPair<int, int>> filledCells() const;
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void copy();
@@ -231,6 +235,6 @@ private:
 
     static constexpr int kMinRows = 40;
     static constexpr int kMinColumns = 12;
-    static constexpr int kMaxRows = 200;
-    static constexpr int kMaxColumns = 52;
+    static constexpr int kMaxRows = kMaxSheetRows;
+    static constexpr int kMaxColumns = kMaxSheetColumns;
 };

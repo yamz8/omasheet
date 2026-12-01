@@ -50,13 +50,13 @@ Typing replaces the current cell. Enter commits and moves down. A sheet with uns
 
 ## Formulas
 
-`=B2*C2`, `=SUM(A1:A10)`, `=AVERAGE(B2:B9)`, `=IF(A1>10, "high", "low")`. Also `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `AND`, `OR`, `NOT`. Text: `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`. Dates: `TODAY`, `DATE`, `YEAR`, `MONTH`, `DAY` (a date is an Excel serial number; format the cell as date to see it as a day). Lookup: `INDEX`, `MATCH`, `XLOOKUP`. Conditions: `SUMIF`, `COUNTIF`, `IFERROR`. A range is `A1:B3`. Another sheet is `Costs!A1` or `'My Costs'!A1`. Text joins with `&`. Comparisons are `= <> < > <= >=`.
+`=B2*C2`, `=SUM(A1:A10)`, `=AVERAGE(B2:B9)`, `=IF(A1>10, "high", "low")`. Also `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `INT`, `AND`, `OR`, `NOT`. Text: `LEN`, `LEFT`, `RIGHT`, `MID`, `CONCAT`. Dates: `TODAY`, `DATE`, `YEAR`, `MONTH`, `DAY` (a date is an Excel serial number; format the cell as date to see it as a day). Lookup: `INDEX`, `MATCH`, `XLOOKUP`. `MATCH(12, A1:A10, 1)` finds the closest number by distance. `MATCH(12, A1:A10, -1)` finds the closest number that is not smaller. Omit the third argument, or pass 0, for an exact match. Conditions: `SUMIF`, `COUNTIF`, `IFERROR`. `SUMIF(A1:A10, "Ap*")` uses `*` for any ending and `?` for one character. `~` matches a star or question mark itself. A range is `A1:B3`. Another sheet is `Costs!A1` or `'My Costs'!A1`. Text joins with `&`. Comparisons are `= <> < > <= >=`.
 
 Errors stay as formula tokens: `#DIV/0!`, `#VALUE!`, `#NAME?`, `#REF!`, `#N/A`, `#CYCLE!`, `#NUM!`.
 
 ## Files
 
-Save writes `.omasheet`, a JSON file that keeps the formulas. A `.csv` save keeps the text you typed. `omasheet export` writes computed values as CSV, or a `.xlsx` copy of the formulas and simple formats. Opening `.xlsx` does not adopt that file: the next save asks for an Omasheet file, so the Excel original stays as it is. The older `.xls` format does not open.
+Save writes `.omasheet`, a JSON file that keeps the formulas. A `.csv` save keeps the text you typed. `omasheet export` writes computed values as CSV, or a `.xlsx` copy of the formulas and simple formats. Opening `.xlsx` does not adopt that file: the next save asks for an Omasheet file, so the Excel original stays as it is. `.xls` opens the same way: the numbers and text come across, a formula is kept when it can be read, and charts and macros are left out. A sheet holds 10000 rows and 256 columns.
 
 ```
 omasheet check budget.omasheet
