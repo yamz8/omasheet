@@ -44,6 +44,12 @@ ApplicationWindow {
         return theme.light ? Qt.rgba(0, 0, 0, alpha) : Qt.rgba(1, 1, 1, alpha)
     }
 
+    // Strong enough to read as a cell edge on a near-black theme, still quiet
+    // on a light one. A 12% white line vanished in the screenshot.
+    function gridLine() {
+        return theme.light ? Qt.rgba(0, 0, 0, 0.16) : Qt.rgba(1, 1, 1, 0.24)
+    }
+
     function marked(source) {
         const i = source.indexOf("&")
         return i >= 0 && i + 1 < source.length ? source.charAt(i + 1).toUpperCase() : ""
@@ -542,6 +548,20 @@ ApplicationWindow {
                         anchors.top: parent.top
                         height: win.cellH
                         color: win.wash(0.08)
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 1
+                            color: win.gridLine()
+                        }
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: win.gridLine()
+                        }
                         MouseArea {
                             anchors.fill: parent
                             onClicked: {
@@ -632,6 +652,20 @@ ApplicationWindow {
                                     keys.forceActiveFocus()
                                 }
                             }
+                            Rectangle {
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: 1
+                                color: win.gridLine()
+                            }
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 1
+                                color: win.gridLine()
+                            }
                         }
                     }
                 }
@@ -675,6 +709,20 @@ ApplicationWindow {
                                         backend.selectColumn(index)
                                         keys.forceActiveFocus()
                                     }
+                                }
+                                Rectangle {
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: 1
+                                    color: current ? theme.accent : win.gridLine()
+                                }
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 1
+                                    color: win.gridLine()
                                 }
                                 MouseArea {
                                     width: 8
@@ -733,13 +781,15 @@ ApplicationWindow {
                         width: 1
                         height: parent.height
                         anchors.right: parent.right
-                        color: selected ? theme.accent : win.wash(0.12)
+                        antialiasing: false
+                        color: selected ? theme.accent : win.gridLine()
                     }
                     Rectangle {
                         height: 1
                         width: parent.width
                         anchors.bottom: parent.bottom
-                        color: selected ? theme.accent : win.wash(0.12)
+                        antialiasing: false
+                        color: selected ? theme.accent : win.gridLine()
                     }
 
                     MouseArea {
