@@ -361,122 +361,133 @@ ApplicationWindow {
 
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 56
+                Layout.preferredHeight: 40
                 LayoutMirroring.enabled: win.rightToLeft
                 LayoutMirroring.childrenInherit: true
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 10
-                spacing: 8
+                // The address sits in the same column as the row numbers, and the
+                // formula starts where column A starts. No floating gap.
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 0
 
-                Rectangle {
-                    Layout.preferredWidth: 76
-                    Layout.preferredHeight: 36
-                    radius: Math.min(4, theme.radius)
-                    color: win.wash(0.08)
-                    Label {
-                        objectName: "address"
-                        anchors.centerIn: parent
-                        text: backend.address
-                        color: theme.accent
-                        font.bold: true
-                        font.pixelSize: 14
+                    Rectangle {
+                        Layout.preferredWidth: win.headW
+                        Layout.fillHeight: true
+                        color: win.wash(0.08)
+                        Label {
+                            objectName: "address"
+                            anchors.fill: parent
+                            anchors.leftMargin: 4
+                            anchors.rightMargin: 4
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            text: backend.address
+                            color: theme.accent
+                            font.bold: true
+                            font.pixelSize: 13
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        color: formula.activeFocus ? win.wash(0.06) : "transparent"
+
+                        Rectangle {
+                            visible: formula.activeFocus
+                            width: 2
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            color: theme.accent
+                        }
+
+                        Label {
+                            anchors.fill: formula
+                            visible: formula.text.length === 0 && !formula.activeFocus
+                            text: qsTr("Value or =formula")
+                            LayoutMirroring.enabled: false
+                            horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
+                            color: theme.colors.muted || theme.foreground
+                            opacity: 0.7
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            font.pixelSize: 14
+                        }
+
+                        TextInput {
+                            id: formula
+                            objectName: "formula"
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            verticalAlignment: Text.AlignVCenter
+                            // Mirroring would flip this back to the left. The address
+                            // sits on the right in Arabic, so the text starts there too.
+                            LayoutMirroring.enabled: false
+                            horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
+                            color: theme.foreground
+                            selectionColor: theme.accent
+                            selectedTextColor: theme.accentForeground
+                            font.pixelSize: 14
+                            clip: true
+                            selectByMouse: true
+                            onAccepted: win.commitAndMove(1, 0)
+                            Keys.onTabPressed: function(event) { win.commitAndMove(0, 1); event.accepted = true }
+                            Keys.onBacktabPressed: function(event) { win.commitAndMove(0, -1); event.accepted = true }
+                            Keys.onEscapePressed: function(event) { win.cancelEdit(); event.accepted = true }
+                        }
                     }
                 }
 
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 36
-                    radius: Math.min(4, theme.radius)
-                    color: win.wash(0.05)
-                    border.width: formula.activeFocus ? 2 : 1
-                    border.color: formula.activeFocus ? theme.accent : win.wash(0.18)
-
-                    Label {
-                        anchors.fill: formula
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        visible: formula.text.length === 0 && !formula.activeFocus
-                        text: qsTr("Value or =formula")
-                        LayoutMirroring.enabled: false
-                        horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
-                        color: theme.colors.muted || theme.foreground
-                        opacity: 0.75
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                        font.pixelSize: 14
-                    }
-
-                    TextInput {
-                        id: formula
-                        objectName: "formula"
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        verticalAlignment: Text.AlignVCenter
-                        // Mirroring would flip this back to the left. The address
-                        // sits on the right in Arabic, so the text starts there too.
-                        LayoutMirroring.enabled: false
-                        horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
-                        color: theme.foreground
-                        selectionColor: theme.accent
-                        selectedTextColor: theme.accentForeground
-                        font.pixelSize: 14
-                        clip: true
-                        selectByMouse: true
-                        onAccepted: win.commitAndMove(1, 0)
-                        Keys.onTabPressed: function(event) { win.commitAndMove(0, 1); event.accepted = true }
-                        Keys.onBacktabPressed: function(event) { win.commitAndMove(0, -1); event.accepted = true }
-                        Keys.onEscapePressed: function(event) { win.cancelEdit(); event.accepted = true }
-                    }
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: win.wash(0.14)
                 }
-            }
             }
 
             Rectangle {
                 visible: win.finding
                 Layout.fillWidth: true
-                Layout.preferredHeight: win.finding ? 40 : 0
+                Layout.preferredHeight: win.finding ? 36 : 0
                 color: win.wash(0.05)
                 clip: true
 
-                // A plain field. A Material TextField floats its placeholder and
-                // grows past this bar, covering the column letters.
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    height: 28
-                    radius: Math.min(4, theme.radius)
-                    color: theme.background
-                    border.width: 1
-                    border.color: theme.accent
-                    clip: true
+                // Same columns as the formula bar, so Find does not float over
+                // the letters. The caret stays against the word, in either direction.
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 0
                     LayoutMirroring.enabled: win.rightToLeft
                     LayoutMirroring.childrenInherit: true
 
-                    Label {
-                        id: findLabel
-                        anchors.left: parent.left
-                        anchors.leftMargin: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Find")
-                        color: theme.accent
-                        font.pixelSize: 12
-                        font.bold: true
+                    Item {
+                        Layout.preferredWidth: win.headW
+                        Layout.fillHeight: true
+                        Label {
+                            anchors.fill: parent
+                            anchors.leftMargin: 4
+                            anchors.rightMargin: 4
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            text: qsTr("Find")
+                            color: theme.accent
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
                     }
                     TextInput {
                         id: findField
                         objectName: "findField"
-                        anchors.left: findLabel.right
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        leftPadding: 8
+                        rightPadding: 8
                         verticalAlignment: Text.AlignVCenter
                         LayoutMirroring.enabled: false
                         horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
@@ -496,6 +507,14 @@ ApplicationWindow {
                             event.accepted = true
                         }
                     }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: theme.accent
                 }
             }
 
@@ -821,28 +840,35 @@ ApplicationWindow {
                 }
                 }
 
-            Flickable {
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                contentWidth: sheetTabs.width
+                Layout.preferredHeight: 1
+                color: win.wash(0.14)
+            }
+
+            Flickable {
+                id: tabStrip
+                Layout.fillWidth: true
+                Layout.preferredHeight: 36
+                contentWidth: sheetTabs.x + sheetTabs.width + 8
                 flickableDirection: Flickable.HorizontalFlick
                 clip: true
-                LayoutMirroring.enabled: win.rightToLeft
-                LayoutMirroring.childrenInherit: true
                 Row {
                     id: sheetTabs
-                    // A Row is placed by x, which mirroring does not flip. Keep
-                    // the first sheet at the start edge: left, or right in Arabic.
-                    x: win.rightToLeft ? Math.max(0, parent.width - width) : 0
-                    spacing: 4
+                    // layoutDirection reverses the tabs. x keeps that run against
+                    // the start edge. Mirroring would undo both.
+                    layoutDirection: win.rightToLeft ? Qt.RightToLeft : Qt.LeftToRight
+                    y: Math.max(0, (tabStrip.height - height) / 2)
+                    x: win.rightToLeft ? Math.max(8, tabStrip.width - width - 8) : 8
+                    spacing: 6
                     Repeater {
                         model: backend.sheetNames
                         delegate: Rectangle {
                             required property string modelData
                             required property int index
                             readonly property bool renaming: win.renamingSheet === index
-                            width: renaming ? Math.max(120, renameInput.implicitWidth + 16) : Math.max(72, tabLabel.implicitWidth + 20)
-                            height: 28
+                            width: renaming ? Math.max(96, renameInput.implicitWidth + 20) : Math.max(64, tabLabel.implicitWidth + 24)
+                            height: 26
                             radius: Math.min(4, theme.radius)
                             color: index === backend.activeSheet ? theme.accent : win.wash(0.08)
                             Label {
@@ -891,7 +917,7 @@ ApplicationWindow {
 
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 28
+                Layout.preferredHeight: 30
                 LayoutMirroring.enabled: win.rightToLeft
                 LayoutMirroring.childrenInherit: true
 
@@ -907,7 +933,8 @@ ApplicationWindow {
                         horizontalAlignment: Text.AlignLeft
                         elide: Text.ElideRight
                         font.pixelSize: 12
-                        color: backend.statusIsError ? (theme.colors.red || "#f7768e") : (theme.colors.muted || theme.foreground)
+                        color: backend.statusIsError ? (theme.colors.red || "#f7768e") : theme.foreground
+                        opacity: backend.statusIsError ? 1 : 0.72
                         text: backend.status
                     }
                 }
@@ -1040,8 +1067,8 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
-        padding: 18
-        width: Math.min(280, win.width - 48)
+        padding: 16
+        width: Math.min(240, win.width - 48)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         enter: Transition {}
         exit: Transition {}
@@ -1053,11 +1080,12 @@ ApplicationWindow {
             radius: theme.radius
         }
         contentItem: ColumnLayout {
-            spacing: 8
+            spacing: 2
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
             Label {
                 text: qsTr("Format")
+                bottomPadding: 6
                 font.pixelSize: 18
                 font.bold: true
                 color: theme.foreground
@@ -1070,23 +1098,21 @@ ApplicationWindow {
                     { key: "4", name: qsTr("Date"), code: "date" },
                     { key: "5", name: qsTr("Text"), code: "text" }
                 ]
-                delegate: Button {
+                delegate: Rectangle {
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 36
-                    flat: true
-                    leftPadding: 4
-                    rightPadding: 4
-                    topPadding: 0
-                    bottomPadding: 0
-                    onClicked: win.applyFormat(modelData.code)
-                    Material.foreground: theme.foreground
-                    Material.roundedScale: theme.radius
-                    contentItem: RowLayout {
+                    implicitHeight: 32
+                    radius: Math.min(4, theme.radius)
+                    color: formatHover.containsMouse ? win.wash(0.08) : "transparent"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
                         spacing: 12
                         LayoutMirroring.enabled: win.rightToLeft
                         LayoutMirroring.childrenInherit: true
                         Label {
+                            Layout.preferredWidth: 16
                             text: modelData.key
                             color: theme.accent
                             font.bold: true
@@ -1097,7 +1123,12 @@ ApplicationWindow {
                             color: theme.foreground
                             font.pixelSize: 14
                         }
-                        Item { Layout.fillWidth: true }
+                    }
+                    MouseArea {
+                        id: formatHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: win.applyFormat(modelData.code)
                     }
                 }
             }
@@ -1110,8 +1141,8 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
-        padding: 22
-        width: Math.min(420, win.width - 48)
+        padding: 20
+        width: Math.min(340, win.width - 48)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         enter: Transition {}
         exit: Transition {}
