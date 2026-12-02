@@ -97,6 +97,10 @@ public:
     Q_INVOKABLE int gridWidth() const;
     // Grow the grid so a wide window is not left with a cut-off last column.
     Q_INVOKABLE void ensureGrid(int rows, int columns);
+    // A bar-chart description of the selection: categories, series, and axis
+    // ticks. A single cell uses the number column it sits in, with names from
+    // the text beside it. ok is false when there is nothing to draw.
+    Q_INVOKABLE QVariantMap chart() const;
     Q_INVOKABLE void setColumnWidth(int column, int width);
     Q_INVOKABLE void setFreezeRows(int rows);
     Q_INVOKABLE void toggleFreeze();

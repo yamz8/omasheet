@@ -21,7 +21,7 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool keysTaken: formula.activeFocus || help.opened || confirm.opened || findField.activeFocus
-            || formatPopup.opened || deleteSheet.opened || renamingSheet >= 0
+            || formatPopup.opened || chart.opened || deleteSheet.opened || renamingSheet >= 0
     readonly property int cellW: 112
     readonly property int cellH: 30
     readonly property int headW: 52
@@ -58,6 +58,29 @@ ApplicationWindow {
     // on a light one. A 12% white line vanished in the screenshot.
     function gridLine() {
         return theme.light ? Qt.rgba(0, 0, 0, 0.16) : Qt.rgba(1, 1, 1, 0.24)
+    }
+
+    function chartColor(index) {
+        // Accent is often blue, so the next series must not also be blue.
+        const keys = ["green", "yellow", "magenta", "red", "cyan", "orange"]
+        const fallback = ["#9ece6a", "#e0af68", "#bb9af7", "#f7768e", "#7dcfff", "#ff9e64"]
+        const palette = [theme.accent]
+        function near(a, b) {
+            return Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b) < 0.45
+        }
+        for (let i = 0; i < keys.length && palette.length < 6; ++i) {
+            const color = theme.colors[keys[i]] || fallback[i]
+            let used = false
+            for (let j = 0; j < palette.length; ++j) {
+                if (near(color, palette[j]))
+                    used = true
+            }
+            if (!used)
+                palette.push(color)
+        }
+        while (palette.length < 6)
+            palette.push(fallback[palette.length % fallback.length])
+        return palette[index % palette.length]
     }
 
     function marked(source) {
@@ -353,6 +376,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; enabled: !confirm.opened && !formatPopup.opened; onActivated: win.openFind() }
     Shortcut { sequence: "Ctrl+Shift+F"; enabled: !win.keysTaken; onActivated: backend.toggleFreeze() }
     Shortcut { sequence: "Ctrl+Shift+L"; enabled: !win.keysTaken; onActivated: prefs.showStatus = !prefs.showStatus }
+    Shortcut { sequence: "Ctrl+Shift+C"; enabled: !win.keysTaken; onActivated: { win.commitPending(); chart.open() } }
     Shortcut { sequence: "Ctrl+1"; enabled: !win.keysTaken; onActivated: formatPopup.open() }
     Shortcut { sequence: "Ctrl+Alt+R"; enabled: !win.keysTaken; onActivated: win.startRename() }
     Shortcut { sequence: "Ctrl+Alt+W"; enabled: !win.keysTaken; onActivated: win.requestDeleteSheet() }
@@ -1266,6 +1290,7 @@ ApplicationWindow {
                         { keys: "Ctrl+F", action: qsTr("Find") },
                         { keys: "Ctrl+Shift+F", action: qsTr("Freeze or unfreeze panes") },
                         { keys: "Ctrl+Shift+L", action: qsTr("Show or hide the status line") },
+                        { keys: "Ctrl+Shift+C", action: qsTr("Chart the selection") },
                         { keys: "Ctrl+1", action: qsTr("Format the selection") },
                         { keys: "Ctrl+Alt+R", action: qsTr("Rename the sheet") },
                         { keys: "Ctrl+Alt+W", action: qsTr("Delete the sheet") },
@@ -1296,6 +1321,300 @@ ApplicationWindow {
                         }
                     }
                     }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: chart
+        objectName: "chart"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 22
+        width: Math.min(820, win.width - 48)
+        height: Math.min(520, win.height - 48)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {}
+        exit: Transition {}
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
+        property string kind: "bar"
+        property var data: ({ "ok": false, "categories": [], "series": [], "ticks": [], "min": 0, "max": 1 })
+        onAboutToShow: {
+            kind = "bar"
+            data = backend.chart()
+        }
+        onClosed: keys.forceActiveFocus()
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || win.wash(0.2)
+            border.width: 1
+            radius: theme.radius
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            focus: true
+            Keys.onPressed: function(event) {
+                if (event.text === "1")
+                    chart.kind = "bar"
+                else if (event.text === "2")
+                    chart.kind = "line"
+                else
+                    return
+                lineCanvas.requestPaint()
+                event.accepted = true
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                LayoutMirroring.enabled: win.rightToLeft
+                Label {
+                    text: chart.data.title || qsTr("Chart")
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: theme.foreground
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+                Label {
+                    text: chart.data.range || ""
+                    font.pixelSize: 12
+                    color: theme.accent
+                    font.bold: true
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                Item {
+                    id: plot
+                    anchors.fill: parent
+                    visible: chart.data.ok === true
+
+                    function yFor(value) {
+                        const span = Math.max((chart.data.max || 1) - (chart.data.min || 0), 1e-9)
+                        const top = 8
+                        const bottom = height - 32
+                        return top + ((chart.data.max || 1) - value) / span * Math.max(1, bottom - top)
+                    }
+
+                    Repeater {
+                        model: chart.data.ticks || []
+                        delegate: Label {
+                            required property var modelData
+                            x: 0
+                            width: 52
+                            y: plot.yFor(modelData.value) - height / 2
+                            text: modelData.label
+                            horizontalAlignment: Text.AlignRight
+                            font.pixelSize: 11
+                            color: theme.foreground
+                            opacity: 0.62
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Item {
+                        id: area
+                        anchors.left: parent.left
+                        anchors.leftMargin: 64
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 28
+                        clip: false
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: win.wash(0.04)
+                            radius: Math.min(4, theme.radius)
+                        }
+
+                        Repeater {
+                            model: chart.data.ticks || []
+                            delegate: Rectangle {
+                                required property var modelData
+                                y: plot.yFor(modelData.value) - area.y
+                                width: parent.width
+                                height: 1
+                                color: modelData.value === 0 ? win.wash(0.28) : win.gridLine()
+                            }
+                        }
+
+                        Repeater {
+                            model: chart.data.categories || []
+                            delegate: Item {
+                                id: slot
+                                required property string modelData
+                                required property int index
+                                readonly property int count: Math.max(1, (chart.data.categories || []).length)
+                                readonly property int seriesCount: Math.max(1, (chart.data.series || []).length)
+                                readonly property real slotW: area.width / count
+                                readonly property real barW: Math.min(42, Math.max(6, (slotW * 0.72 - 4 * (seriesCount - 1)) / seriesCount))
+                                readonly property real groupW: seriesCount * barW + 4 * Math.max(0, seriesCount - 1)
+                                x: index * slotW
+                                width: slotW
+                                height: area.height
+
+                                Repeater {
+                                    model: chart.data.series || []
+                                    delegate: Item {
+                                        required property var modelData
+                                        required property int index
+                                        readonly property var raw: modelData.values[slot.index]
+                                        readonly property bool plotted: raw !== undefined && raw !== null
+                                        visible: chart.kind === "bar" && plotted
+                                        x: (slot.width - slot.groupW) / 2 + index * (slot.barW + 4)
+                                        y: plotted ? Math.min(plot.yFor(0) - area.y, plot.yFor(raw) - area.y) : 0
+                                        width: slot.barW
+                                        height: plotted ? Math.max(raw === 0 ? 0 : 2, Math.abs(plot.yFor(raw) - plot.yFor(0))) : 0
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            color: win.chartColor(index)
+                                            topLeftRadius: 3
+                                            topRightRadius: 3
+                                        }
+                                        Label {
+                                            visible: slot.seriesCount === 1 && slot.count <= 8 && plotted && modelData.displays[slot.index] !== ""
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            anchors.bottom: parent.top
+                                            anchors.bottomMargin: 3
+                                            text: modelData.displays[slot.index]
+                                            font.pixelSize: 11
+                                            color: theme.foreground
+                                            elide: Text.ElideRight
+                                            width: Math.max(slot.slotW - 4, 24)
+                                            horizontalAlignment: Text.AlignHCenter
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    anchors.top: parent.bottom
+                                    anchors.topMargin: 8
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                    text: modelData
+                                    font.pixelSize: 12
+                                    color: theme.foreground
+                                }
+                            }
+                        }
+
+                        Canvas {
+                            id: lineCanvas
+                            anchors.fill: parent
+                            visible: chart.kind === "line"
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.reset()
+                                const series = chart.data.series || []
+                                const names = chart.data.categories || []
+                                const n = names.length
+                                if (n < 1 || series.length < 1)
+                                    return
+                                const span = Math.max((chart.data.max || 1) - (chart.data.min || 0), 1e-9)
+                                function yOf(value) {
+                                    return ((chart.data.max || 1) - value) / span * height
+                                }
+                                for (let s = 0; s < series.length; ++s) {
+                                    const values = series[s].values
+                                    const barW = Math.min(42, Math.max(6, (width / n * 0.72 - 4 * (series.length - 1)) / series.length))
+                                    const groupW = series.length * barW + 4 * Math.max(0, series.length - 1)
+                                    function xOf(i) {
+                                        const slotW = width / n
+                                        return i * slotW + (slotW - groupW) / 2 + s * (barW + 4) + barW / 2
+                                    }
+                                    ctx.strokeStyle = win.chartColor(s)
+                                    ctx.lineWidth = 2
+                                    ctx.beginPath()
+                                    let moved = false
+                                    for (let i = 0; i < n; ++i) {
+                                        if (values[i] === undefined || values[i] === null)
+                                            continue
+                                        const x = xOf(i)
+                                        const y = yOf(values[i])
+                                        if (!moved) {
+                                            ctx.moveTo(x, y)
+                                            moved = true
+                                        } else {
+                                            ctx.lineTo(x, y)
+                                        }
+                                    }
+                                    ctx.stroke()
+                                    ctx.fillStyle = win.chartColor(s)
+                                    for (let i = 0; i < n; ++i) {
+                                        if (values[i] === undefined || values[i] === null)
+                                            continue
+                                        ctx.beginPath()
+                                        ctx.arc(xOf(i), yOf(values[i]), 3.5, 0, Math.PI * 2)
+                                        ctx.fill()
+                                    }
+                                }
+                            }
+                            onVisibleChanged: requestPaint()
+                            onWidthChanged: requestPaint()
+                            onHeightChanged: requestPaint()
+                        }
+                    }
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    visible: chart.data.ok !== true
+                    text: chart.data.message || qsTr("Nothing to chart")
+                    color: theme.foreground
+                    font.pixelSize: 15
+                }
+            }
+
+            Row {
+                Layout.fillWidth: true
+                spacing: 16
+                visible: chart.data.ok === true && (chart.data.series || []).length > 1
+                layoutDirection: win.rightToLeft ? Qt.RightToLeft : Qt.LeftToRight
+                Repeater {
+                    model: chart.data.series || []
+                    delegate: Row {
+                        required property var modelData
+                        required property int index
+                        spacing: 6
+                        Rectangle {
+                            width: 10
+                            height: 10
+                            radius: 2
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: win.chartColor(index)
+                        }
+                        Label {
+                            text: modelData.name
+                            font.pixelSize: 12
+                            color: theme.foreground
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: "1  " + qsTr("Bar")
+                    color: chart.kind === "bar" ? theme.accent : theme.foreground
+                    font.bold: chart.kind === "bar"
+                    font.pixelSize: 12
+                }
+                Label {
+                    text: "2  " + qsTr("Line")
+                    color: chart.kind === "line" ? theme.accent : theme.foreground
+                    font.bold: chart.kind === "line"
+                    font.pixelSize: 12
                 }
             }
         }

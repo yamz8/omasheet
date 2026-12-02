@@ -831,6 +831,49 @@ private slots:
         QCOMPARE(sheet.cellRaw(5, 0), "=A1");
     }
 
+    void chartReadsTheColumnBesideTheNames() {
+        QLocale::setDefault(QLocale::C);
+        Backend sheet;
+        sheet.setCell(0, 0, "Item");
+        sheet.setCell(0, 3, "Total");
+        sheet.setCell(1, 0, "Coffee");
+        sheet.setCell(1, 1, "2");
+        sheet.setCell(1, 2, "3.5");
+        sheet.setCell(1, 3, "=B2*C2");
+        sheet.setCell(2, 0, "Tea");
+        sheet.setCell(2, 3, "2.75");
+        sheet.setCell(3, 0, "Milk");
+        sheet.setCell(3, 3, "5");
+        // A blank row keeps the total out of the run.
+        sheet.setCell(5, 0, "Total");
+        sheet.setCell(5, 3, "14.75");
+        sheet.setCell(1, 4, "46000");
+        sheet.setCellFormat(1, 4, "date");
+        sheet.setCurrent(1, 3);
+
+        const QVariantMap chart = sheet.chart();
+        QVERIFY(chart.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(chart.value(QStringLiteral("title")).toString(), "Total");
+        QCOMPARE(chart.value(QStringLiteral("range")).toString(), "D2:D4");
+        QCOMPARE(chart.value(QStringLiteral("categories")).toStringList(), QStringList({"Coffee", "Tea", "Milk"}));
+        const QVariantList series = chart.value(QStringLiteral("series")).toList();
+        QCOMPARE(series.size(), 1);
+        const QVariantList values = series.first().toMap().value(QStringLiteral("values")).toList();
+        QCOMPARE(values.size(), 3);
+        QCOMPARE(values.at(0).toDouble(), 7.0);
+        QCOMPARE(values.at(1).toDouble(), 2.75);
+        QCOMPARE(values.at(2).toDouble(), 5.0);
+
+        sheet.setCurrent(1, 4);
+        QVERIFY(!sheet.chart().value(QStringLiteral("ok")).toBool());
+
+        sheet.setCurrent(0, 0);
+        sheet.extend(2, 3);
+        const QVariantMap block = sheet.chart();
+        QVERIFY(block.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(block.value(QStringLiteral("series")).toList().size(), 3);
+    }
+
     void selectionSumsAndSelects() {
         QLocale::setDefault(QLocale::C);
         Backend sheet;
@@ -1486,6 +1529,12 @@ private slots:
         QCOMPARE(backend.cellFormat(2, 0), "currency");
 
         // The Save caption reads on the accent: black on the fallback yellow.
+        auto *chart = window->findChild<QObject *>("chart");
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(chart->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!chart->property("visible").toBool());
+
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());

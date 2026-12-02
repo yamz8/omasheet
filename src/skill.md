@@ -5,7 +5,7 @@ description: Evaluate, check, create, and export Omasheet workbooks from the com
 
 # Omasheet
 
-Omasheet is a keyboard-first spreadsheet. A workbook is a JSON file ending in `.omasheet`. Save writes version 2 (several sheets, a display format, column widths). Version 1 files still open. CSV is a flat import and export. `.xlsx` and `.xls` open as an import. Values, text, formulas that can be read, and simple formats come across. Charts, macros, and pivot tables are skipped, and the original is not overwritten. A sheet holds 10000 rows and 256 columns. To add a function or a number format, read `docs/workbook.md`.
+Omasheet is a keyboard-first spreadsheet. A workbook is a JSON file ending in `.omasheet`. Save writes version 2 (several sheets, a display format, column widths). Version 1 files still open. CSV is a flat import and export. `.xlsx` and `.xls` open as an import. Values, text, formulas that can be read, and simple formats come across. Charts, macros, and pivot tables in an Excel file are skipped, and the original is not overwritten. The window can chart a selection; that picture is not saved. A sheet holds 10000 rows and 256 columns. To add a function or a number format, read `docs/workbook.md`.
 
 ## Formulas
 

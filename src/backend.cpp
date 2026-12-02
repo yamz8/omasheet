@@ -14,8 +14,11 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QVariantList>
+#include <QVariantMap>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -917,6 +920,281 @@ void Backend::fill(bool down) {
         }
     }
     commitChanges(std::move(changes));
+}
+
+namespace {
+
+constexpr int kChartCategories = 24;
+constexpr int kChartSeries = 4;
+
+QVariantMap chartNone(const QString &message) {
+    return {{QStringLiteral("ok"), false}, {QStringLiteral("message"), message}};
+}
+
+double niceCeil(double value) {
+    if (!(value > 0) || !std::isfinite(value))
+        return 1;
+    const double exp = std::floor(std::log10(value));
+    const double mag = std::pow(10.0, exp);
+    const double n = value / mag;
+    const double step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+    return step * mag;
+}
+
+} // namespace
+
+QVariantMap Backend::chart() const {
+    if (m_book.sheets.isEmpty())
+        return chartNone(tr("Nothing to chart"));
+
+    const auto plotNumber = [this](int row, int column, double *number) {
+        if (row < 0 || column < 0 || row >= m_rows || column >= m_columns)
+            return false;
+        const Cell cell = cells().value(key(row, column));
+        if (cell.raw.isEmpty() || cell.format.compare(QLatin1String("date"), Qt::CaseInsensitive) == 0)
+            return false;
+        const SheetValue value = valueAt(row, column);
+        if (value.type != SheetValue::Number || !std::isfinite(value.number))
+            return false;
+        *number = value.number;
+        return true;
+    };
+    const auto labelAt = [this](int row, int column, QString *text) {
+        if (row < 0 || column < 0)
+            return false;
+        const SheetValue value = valueAt(row, column);
+        if (value.type != SheetValue::Text || value.text.isEmpty())
+            return false;
+        *text = value.text;
+        return true;
+    };
+
+    // The number column the chart is about, and the rows of that run.
+    auto runOf = [&](int row, int column, int *top, int *bottom) {
+        double ignored = 0;
+        if (!plotNumber(row, column, &ignored))
+            return false;
+        *top = row;
+        *bottom = row;
+        while (*top > 0 && plotNumber(*top - 1, column, &ignored))
+            --*top;
+        while (*bottom + 1 < m_rows && *bottom - *top + 1 < kChartCategories && plotNumber(*bottom + 1, column, &ignored))
+            ++*bottom;
+        return true;
+    };
+
+    const Box selected = selection();
+    const bool single = selectionCount() == 1;
+    const bool huge = !single && (selected.bottom - selected.top > 40 || selected.right - selected.left > 8);
+
+    int focusRow = m_currentRow;
+    int focusColumn = m_currentColumn;
+    if (huge) {
+        focusRow = -1;
+        for (auto it = cells().cbegin(); it != cells().cend(); ++it) {
+            const int row = rowOf(it.key());
+            const int column = columnOf(it.key());
+            if (row < selected.top || row > selected.bottom || column < selected.left || column > selected.right)
+                continue;
+            double ignored = 0;
+            if (!plotNumber(row, column, &ignored))
+                continue;
+            if (focusRow < 0 || row < focusRow || (row == focusRow && column < focusColumn)) {
+                focusRow = row;
+                focusColumn = column;
+            }
+        }
+        if (focusRow < 0)
+            return chartNone(tr("Nothing to chart"));
+    }
+
+    int top = focusRow;
+    int bottom = focusRow;
+    int valueColumn = focusColumn;
+    double ignored = 0;
+    if (!plotNumber(focusRow, focusColumn, &ignored)) {
+        // A heading or a name: chart the numbers under it, or the first number column beside it.
+        if (focusRow + 1 < m_rows && plotNumber(focusRow + 1, focusColumn, &ignored)) {
+            focusRow += 1;
+        } else {
+            bool found = false;
+            const int last = qMin(m_columns - 1, focusColumn + 6);
+            for (int column = focusColumn + 1; column <= last && !found; ++column) {
+                if (plotNumber(focusRow, column, &ignored)) {
+                    focusColumn = column;
+                    found = true;
+                } else if (focusRow + 1 < m_rows && plotNumber(focusRow + 1, column, &ignored)) {
+                    focusRow += 1;
+                    focusColumn = column;
+                    found = true;
+                }
+            }
+            if (!found)
+                return chartNone(tr("Nothing to chart"));
+        }
+        valueColumn = focusColumn;
+    }
+    if (!runOf(focusRow, focusColumn, &top, &bottom))
+        return chartNone(tr("Nothing to chart"));
+
+    // An explicit small selection of several columns charts each of those columns.
+    // A single cell, or a whole column, stays with the run found above.
+    QVector<int> valueColumns;
+    QVector<int> rows;
+    int labelColumn = -1;
+    if (!single && !huge && selected.right > selected.left) {
+        const int dataTop = [&] {
+            bool header = true;
+            for (int column = selected.left; column <= selected.right; ++column) {
+                double number = 0;
+                if (plotNumber(selected.top, column, &number))
+                    header = false;
+            }
+            QString text;
+            return header && labelAt(selected.top, selected.left, &text) ? selected.top + 1 : selected.top;
+        }();
+        for (int row = dataTop; row <= selected.bottom && rows.size() < kChartCategories; ++row) {
+            bool any = false;
+            for (int column = selected.left; column <= selected.right; ++column) {
+                double number = 0;
+                if (plotNumber(row, column, &number))
+                    any = true;
+            }
+            if (any)
+                rows.append(row);
+        }
+        if (rows.isEmpty())
+            return chartNone(tr("Nothing to chart"));
+        int texts = 0;
+        int numbers = 0;
+        for (int row : rows) {
+            QString text;
+            double number = 0;
+            if (labelAt(row, selected.left, &text))
+                ++texts;
+            if (plotNumber(row, selected.left, &number))
+                ++numbers;
+        }
+        const int firstValue = texts > numbers ? selected.left + 1 : selected.left;
+        if (texts > numbers)
+            labelColumn = selected.left;
+        for (int column = firstValue; column <= selected.right && valueColumns.size() < kChartSeries; ++column) {
+            for (int row : rows) {
+                double number = 0;
+                if (plotNumber(row, column, &number)) {
+                    valueColumns.append(column);
+                    break;
+                }
+            }
+        }
+    } else {
+        for (int row = top; row <= bottom; ++row)
+            rows.append(row);
+        valueColumns.append(valueColumn);
+        for (int column = valueColumn - 1; column >= qMax(0, valueColumn - 3); --column) {
+            int texts = 0;
+            for (int row : rows) {
+                QString text;
+                if (labelAt(row, column, &text))
+                    ++texts;
+            }
+            if (texts * 2 >= rows.size()) {
+                labelColumn = column;
+                break;
+            }
+        }
+    }
+    if (valueColumns.isEmpty() || rows.isEmpty())
+        return chartNone(tr("Nothing to chart"));
+
+    QStringList categories;
+    categories.reserve(rows.size());
+    for (int row : rows) {
+        QString text;
+        if (labelColumn >= 0 && labelAt(row, labelColumn, &text))
+            categories << text;
+        else
+            categories << QString::number(row + 1);
+    }
+
+    QVariantList series;
+    double low = 0;
+    double high = 0;
+    bool any = false;
+    QString sharedFormat;
+    bool sameFormat = true;
+    for (int column : valueColumns) {
+        QVariantList values;
+        QStringList displays;
+        QString format;
+        bool formatSet = false;
+        for (int row : rows) {
+            double number = 0;
+            if (!plotNumber(row, column, &number)) {
+                values << QVariant();
+                displays << QString();
+                continue;
+            }
+            values << number;
+            const QString cellFormat = cells().value(key(row, column)).format;
+            displays << formatCell(SheetValue::fromNumber(number), cellFormat, QLocale());
+            if (!formatSet) {
+                format = cellFormat;
+                formatSet = true;
+            } else if (format.compare(cellFormat, Qt::CaseInsensitive) != 0) {
+                format.clear();
+            }
+            low = any ? qMin(low, number) : number;
+            high = any ? qMax(high, number) : number;
+            any = true;
+        }
+        if (!formatSet)
+            continue;
+        QString name;
+        const int nameRow = rows.first() - 1;
+        if (!labelAt(nameRow, column, &name))
+            name = columnName(column);
+        if (sameFormat && series.isEmpty())
+            sharedFormat = format;
+        else if (sharedFormat.compare(format, Qt::CaseInsensitive) != 0)
+            sameFormat = false;
+        series << QVariantMap{{QStringLiteral("name"), name},
+                              {QStringLiteral("values"), values},
+                              {QStringLiteral("displays"), displays}};
+    }
+    if (!any || series.isEmpty())
+        return chartNone(tr("Nothing to chart"));
+
+    double axisMin = low < 0 ? -niceCeil(-low) : 0;
+    double axisMax = high > 0 ? niceCeil(high) : 0;
+    if (axisMax <= axisMin)
+        axisMax = axisMin + 1;
+    const QString tickFormat = sameFormat ? sharedFormat : QString();
+    QVariantList ticks;
+    const auto addTick = [&](double value) {
+        ticks << QVariantMap{{QStringLiteral("value"), value},
+                             {QStringLiteral("label"), formatCell(SheetValue::fromNumber(value), tickFormat, QLocale())}};
+    };
+    addTick(axisMax);
+    if (axisMin < 0 && axisMax > 0)
+        addTick(0);
+    else
+        addTick((axisMin + axisMax) / 2.0);
+    addTick(axisMin);
+
+    const QString from = addressOf(rows.first(), valueColumns.first());
+    const QString to = addressOf(rows.last(), valueColumns.last());
+    QString title = series.size() == 1 ? series.first().toMap().value(QStringLiteral("name")).toString() : tr("Chart");
+    if (title.isEmpty())
+        title = tr("Chart");
+    return {{QStringLiteral("ok"), true},
+            {QStringLiteral("title"), title},
+            {QStringLiteral("range"), from == to ? from : from + QLatin1Char(':') + to},
+            {QStringLiteral("categories"), categories},
+            {QStringLiteral("series"), series},
+            {QStringLiteral("min"), axisMin},
+            {QStringLiteral("max"), axisMax},
+            {QStringLiteral("ticks"), ticks}};
 }
 
 void Backend::ensureGrid(int rows, int columns) {

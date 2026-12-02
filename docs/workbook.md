@@ -100,4 +100,4 @@ Saving another format is a writer you add beside `writeWorkbook`. The native fil
 
 One active sheet is on screen. `sheetNames`, `activeSheet`, `setActiveSheet`, and `addSheet` switch sheets. `columnWidth` / `setColumnWidth` and `freezeRows` / `setFreezeRows` are stored and, for widths, used by the grid. Undo is per sheet and clears when you switch. Do not start a second undo stack.
 
-Paste of a copy made in this app shifts relative references, the same way fill does. A paste from another app does not. The status line sums the numbers in a selection. `selectRow`, `selectColumn`, and `selectAll` are already in the window.
+Paste of a copy made in this app shifts relative references, the same way fill does. A paste from another app does not. The status line sums the numbers in a selection. `selectRow`, `selectColumn`, and `selectAll` are already in the window. Ctrl+Shift+C charts the selection in the window. That picture is not stored in the file.

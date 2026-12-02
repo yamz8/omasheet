@@ -34,6 +34,7 @@ Letter keys are for typing into a cell, so quit is Ctrl+Q.
 | Ctrl+F | Find. Enter finds the next match, Shift+Enter the previous |
 | Ctrl+Shift+F | Pin the rows above the cell, and the columns to its left. On A1, pin the top row. Press again to unpin |
 | Ctrl+Shift+L | Show or hide the status line. It is hidden until you ask for it |
+| Ctrl+Shift+C | Chart the selection. One cell charts the numbers in its column, with the names beside them. 1 is bars, 2 is a line |
 | Ctrl+1 | Show the selection as general, money, percent, date, or text |
 | Drag a column edge | Make the column wider or narrower |
 | Ctrl+Alt+R | Rename the sheet |
