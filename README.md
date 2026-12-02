@@ -1,8 +1,8 @@
-![Omasheet totaling a column of prices](share/screenshot.png)
+![A budget in Omasheet, with money, a pinned header, and a summary](share/screenshot.png)
 
 Omasheet is a spreadsheet you drive from the keyboard. A cell holds text, a number, or a formula that starts with `=`.
 
-Open `examples/budget.omasheet` to see one. Save writes a version 2 workbook: several sheets, a display format on a cell, and column widths. Version 1 files still open. A `.xlsx` file opens as a copy: values, formulas, simple formats, and column widths come across, and charts, macros, and pivot tables are left out. Saving does not change that original. How to add a function or a number format is in `docs/workbook.md`.
+Open `examples/budget.omasheet` for a small sheet, or `examples/demo.omasheet` for a budget with a pinned header, money and dates, a second sheet, and a page of formulas. Save writes a version 2 workbook: several sheets, a display format on a cell, and column widths. Version 1 files still open. A `.xlsx` file opens as a copy: values, formulas, simple formats, and column widths come across, and charts, macros, and pivot tables are left out. Saving does not change that original. How to add a function or a number format is in `docs/workbook.md`.
 
 ## Shortcuts
 

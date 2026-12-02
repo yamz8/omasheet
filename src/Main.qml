@@ -35,6 +35,10 @@ ApplicationWindow {
     }
     property bool finding: false
     property int renamingSheet: -1
+    // Where the scroll was parked the last time the pin moved. Unpinning from
+    // the top brings row 1 back; a scrolled sheet stays where it was.
+    property int parkedY: 0
+    property int parkedX: 0
     property string pendingAction: ""
     property bool waitingForSave: false
     property bool discardConfirmed: false
@@ -133,22 +137,91 @@ ApplicationWindow {
         keys.forceActiveFocus()
     }
 
+    // The pin is a strip above the grid, not a cover on top of it. The scroll
+    // origin is the first unpinned row, so that row is not drawn twice and a
+    // later row is not hidden under the pin.
+    function pinOriginY() {
+        return backend.freezeRows * cellH
+    }
+
+    function pinOriginX() {
+        return frozenW
+    }
+
+    function followPin() {
+        const originY = pinOriginY()
+        const originX = pinOriginX()
+        const movedY = originY !== parkedY
+        const movedX = originX !== parkedX
+        if (movedY && (table.contentY <= parkedY || table.contentY < originY))
+            table.contentY = originY
+        else if (table.contentY < originY)
+            table.contentY = originY
+        if (movedX && (table.contentX <= parkedX || table.contentX < originX))
+            table.contentX = originX
+        else if (table.contentX < originX)
+            table.contentX = originX
+        parkedY = originY
+        parkedX = originX
+    }
+
+    function columnEdge(column) {
+        let x = 0
+        const epoch = backend.viewEpoch
+        for (let i = 0; i < column; ++i)
+            x += epoch >= 0 ? backend.columnWidth(i) : cellW
+        return x
+    }
+
+    // positionViewAtCell lands on a fraction of a row, which slices the cell
+    // under the pin. Scroll by whole rows ourselves, and put it back if a
+    // layout pass moves it.
+    function place(x, y) {
+        table.contentX = x
+        table.contentY = y
+        Qt.callLater(function() {
+            if (Math.abs(table.contentX - x) > 0.5)
+                table.contentX = x
+            if (Math.abs(table.contentY - y) > 0.5)
+                table.contentY = y
+        })
+    }
+
     function reveal() {
         if (table.width < 40 || table.columns <= backend.currentColumn || table.rows <= backend.currentRow)
             return
-        if (backend.currentRow === 0 && backend.currentColumn === 0) {
-            table.contentX = 0
-            table.contentY = 0
-            return
+        const originY = pinOriginY()
+        const originX = pinOriginX()
+        const row = backend.currentRow
+        const column = backend.currentColumn
+        let y = table.contentY
+        if (row < backend.freezeRows) {
+            y = originY
+        } else {
+            const rowTop = row * cellH
+            const rowBottom = rowTop + cellH
+            if (rowBottom > y + table.height)
+                y = rowBottom - table.height
+            if (rowTop < y)
+                y = rowTop
+            y = Math.max(originY, y)
+            const snapped = Math.ceil(y / cellH) * cellH
+            if (rowTop >= snapped - 0.5 && rowBottom <= snapped + table.height + 0.5)
+                y = snapped
         }
-        table.positionViewAtCell(Qt.point(backend.currentColumn, backend.currentRow), TableView.Contain)
-        // A pinned strip covers the top of the grid. Keep the current cell below it.
-        const cover = backend.freezeRows * win.cellH
-        if (cover > 0 && backend.currentRow >= backend.freezeRows)
-            Qt.callLater(function() {
-                if (table.contentY < cover && backend.currentRow >= backend.freezeRows)
-                    table.contentY = Math.min(table.contentY, cover)
-            })
+        let x = table.contentX
+        if (column < backend.freezeColumns) {
+            x = originX
+        } else {
+            const left = columnEdge(column)
+            const right = left + (backend.viewEpoch >= 0 ? backend.columnWidth(column) : cellW)
+            if (right > x + table.width)
+                x = right - table.width
+            if (left < x)
+                x = left
+            x = Math.max(originX, x)
+        }
+        place(x, y)
     }
 
     function request(action) {
@@ -300,6 +373,7 @@ ApplicationWindow {
             frozenTop.forceLayout()
             frozenSide.forceLayout()
             frozenCorner.forceLayout()
+            Qt.callLater(win.followPin)
         }
     }
 
@@ -352,7 +426,11 @@ ApplicationWindow {
     Component.onCompleted: {
         formula.text = backend.rawText
         keys.forceActiveFocus()
-        Qt.callLater(win.reveal)
+        Qt.callLater(function() {
+            win.reveal()
+            win.parkedY = win.pinOriginY()
+            win.parkedX = win.pinOriginX()
+        })
     }
 
     // The formula bar and status follow the language. The grid does not:
@@ -602,6 +680,13 @@ ApplicationWindow {
                                     }
                                 }
                                 Rectangle {
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: 1
+                                    color: win.gridLine()
+                                }
+                                Rectangle {
                                     visible: index === backend.freezeRows - 1
                                     anchors.left: parent.left
                                     anchors.right: parent.right
@@ -620,7 +705,7 @@ ApplicationWindow {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.topMargin: win.cellH
+                        anchors.topMargin: win.cellH + win.frozenH
                         anchors.bottom: parent.bottom
                         model: backend.gridRows
                         interactive: false
@@ -670,9 +755,96 @@ ApplicationWindow {
                     }
                 }
 
+                component ColumnHead: Rectangle {
+                    required property int index
+                    property string headName: ""
+                    objectName: headName
+                    readonly property int epoch: backend.viewEpoch
+                    width: epoch >= 0 ? backend.columnWidth(index) : win.cellW
+                    height: win.cellH
+                    readonly property bool current: index === backend.currentColumn
+                    readonly property bool inSelection: index >= Math.min(backend.anchorColumn, backend.currentColumn)
+                            && index <= Math.max(backend.anchorColumn, backend.currentColumn)
+                            && backend.anchorRow !== backend.currentRow
+                    color: current ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.16)) : win.wash(0.08)
+                    Label {
+                        anchors.centerIn: parent
+                        text: backend.columnName(index)
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: current ? theme.accentForeground : theme.foreground
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            win.commitPending()
+                            backend.selectColumn(index)
+                            keys.forceActiveFocus()
+                        }
+                    }
+                    Rectangle {
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 1
+                        color: current ? theme.accent : win.gridLine()
+                    }
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 1
+                        color: win.gridLine()
+                    }
+                    MouseArea {
+                        width: 8
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        cursorShape: Qt.SplitHCursor
+                        preventStealing: true
+                        property real origin: 0
+                        property int startWidth: 0
+                        onPressed: function(mouse) {
+                            origin = mouse.x
+                            startWidth = backend.columnWidth(index)
+                        }
+                        onPositionChanged: function(mouse) {
+                            if (pressed)
+                                backend.setColumnWidth(index, Math.round(startWidth + mouse.x - origin))
+                        }
+                    }
+                }
+
+                Item {
+                    visible: backend.freezeColumns > 0
+                    z: 4
+                    anchors.left: rowHead.right
+                    anchors.top: parent.top
+                    width: win.frozenW
+                    height: win.cellH
+                    clip: true
+                    Row {
+                        Repeater {
+                            model: backend.freezeColumns
+                            delegate: ColumnHead {
+                                headName: index === 0 ? "colHead0" : ""
+                            }
+                        }
+                    }
+                    Rectangle {
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 2
+                        color: theme.accent
+                    }
+                }
+
                 Flickable {
                     id: colHead
                     anchors.left: rowHead.right
+                    anchors.leftMargin: win.frozenW
                     anchors.right: parent.right
                     anchors.top: parent.top
                     height: win.cellH
@@ -684,64 +856,8 @@ ApplicationWindow {
                     Row {
                         Repeater {
                             model: backend.gridColumns
-                            delegate: Rectangle {
-                                required property int index
-                                objectName: index === 0 ? "colHead0" : ""
-                                readonly property int epoch: backend.viewEpoch
-                                width: epoch >= 0 ? backend.columnWidth(index) : win.cellW
-                                height: win.cellH
-                                readonly property bool current: index === backend.currentColumn
-                                readonly property bool inSelection: index >= Math.min(backend.anchorColumn, backend.currentColumn)
-                                        && index <= Math.max(backend.anchorColumn, backend.currentColumn)
-                                        && backend.anchorRow !== backend.currentRow
-                                color: current ? theme.accent : inSelection ? (theme.colors.selection || win.wash(0.16)) : win.wash(0.08)
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: backend.columnName(index)
-                                    font.pixelSize: 12
-                                    font.bold: true
-                                    color: current ? theme.accentForeground : theme.foreground
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    onClicked: {
-                                        win.commitPending()
-                                        backend.selectColumn(index)
-                                        keys.forceActiveFocus()
-                                    }
-                                }
-                                Rectangle {
-                                    anchors.right: parent.right
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    width: 1
-                                    color: current ? theme.accent : win.gridLine()
-                                }
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    height: 1
-                                    color: win.gridLine()
-                                }
-                                MouseArea {
-                                    width: 8
-                                    anchors.right: parent.right
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    cursorShape: Qt.SplitHCursor
-                                    preventStealing: true
-                                    property real origin: 0
-                                    property int startWidth: 0
-                                    onPressed: function(mouse) {
-                                        origin = mouse.x
-                                        startWidth = backend.columnWidth(index)
-                                    }
-                                    onPositionChanged: function(mouse) {
-                                        if (pressed)
-                                            backend.setColumnWidth(index, Math.round(startWidth + mouse.x - origin))
-                                    }
-                                }
+                            delegate: ColumnHead {
+                                headName: index === 0 && backend.freezeColumns === 0 ? "colHead0" : ""
                             }
                         }
                     }
@@ -810,13 +926,17 @@ ApplicationWindow {
                     id: table
                     objectName: "grid"
                     anchors.left: rowHead.right
+                    anchors.leftMargin: win.frozenW
                     anchors.right: parent.right
                     anchors.top: colHead.bottom
+                    anchors.topMargin: win.frozenH
                     anchors.bottom: parent.bottom
                     implicitWidth: 0
                     implicitHeight: 0
                     clip: true
                     onWidthChanged: if (width > 40) win.reveal()
+                    onContentYChanged: if (contentY < win.pinOriginY()) contentY = win.pinOriginY()
+                    onContentXChanged: if (contentX < win.pinOriginX()) contentX = win.pinOriginX()
                     model: backend
                     reuseItems: true
                     columnWidthProvider: function(column) { return backend.viewEpoch >= 0 ? backend.columnWidth(column) : win.cellW }
@@ -824,14 +944,15 @@ ApplicationWindow {
                     delegate: GridCell {}
                 }
 
-                // Pinned rows and columns sit on top of the scrolling grid.
+                // Pinned rows and columns are their own strips. They are not
+                // painted over the scrolling grid, or a scroll hides a row.
                 TableView {
                     id: frozenTop
                     visible: backend.freezeRows > 0
                     z: 2
                     anchors.left: table.left
                     anchors.right: table.right
-                    anchors.top: table.top
+                    anchors.top: colHead.bottom
                     height: win.frozenH
                     clip: true
                     interactive: false
@@ -844,6 +965,7 @@ ApplicationWindow {
                     delegate: GridCell {}
                     onContentYChanged: if (contentY !== 0) contentY = 0
                     Rectangle {
+                        z: 4
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
@@ -855,7 +977,7 @@ ApplicationWindow {
                     id: frozenSide
                     visible: backend.freezeColumns > 0
                     z: 2
-                    anchors.left: table.left
+                    anchors.left: rowHead.right
                     anchors.top: table.top
                     anchors.bottom: table.bottom
                     width: win.frozenW
@@ -869,13 +991,21 @@ ApplicationWindow {
                     rowHeightProvider: function(row) { return win.cellH }
                     delegate: GridCell {}
                     onContentXChanged: if (contentX !== 0) contentX = 0
+                    Rectangle {
+                        z: 4
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 2
+                        color: theme.accent
+                    }
                 }
                 TableView {
                     id: frozenCorner
                     visible: backend.freezeRows > 0 && backend.freezeColumns > 0
                     z: 3
-                    anchors.left: table.left
-                    anchors.top: table.top
+                    anchors.left: rowHead.right
+                    anchors.top: colHead.bottom
                     width: win.frozenW
                     height: win.frozenH
                     clip: true
@@ -887,6 +1017,44 @@ ApplicationWindow {
                     delegate: GridCell {}
                     onContentXChanged: if (contentX !== 0) contentX = 0
                     onContentYChanged: if (contentY !== 0) contentY = 0
+                    Rectangle {
+                        z: 4
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 2
+                        color: theme.accent
+                    }
+                    Rectangle {
+                        z: 4
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 2
+                        color: theme.accent
+                    }
+                }
+                // A line on top of the cells. One drawn inside the table sits
+                // under the delegates and never shows.
+                Rectangle {
+                    visible: backend.freezeRows > 0
+                    z: 6
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: colHead.bottom
+                    anchors.topMargin: Math.max(0, win.frozenH - 2)
+                    height: 2
+                    color: theme.accent
+                }
+                Rectangle {
+                    visible: backend.freezeColumns > 0
+                    z: 6
+                    anchors.left: rowHead.right
+                    anchors.leftMargin: Math.max(0, win.frozenW - 2)
+                    anchors.top: parent.top
+                    anchors.bottom: table.bottom
+                    width: 2
+                    color: theme.accent
                 }
                 }
 
