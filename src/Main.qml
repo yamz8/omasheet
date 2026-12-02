@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -32,6 +33,11 @@ ApplicationWindow {
         for (let column = 0; column < count; ++column)
             width += backend.columnWidth(column)
         return epoch >= 0 ? width : 0
+    }
+    // Off until asked for. The choice is kept, so the next open stays as you left it.
+    Settings {
+        id: prefs
+        property bool showStatus: false
     }
     property bool finding: false
     property int renamingSheet: -1
@@ -224,6 +230,22 @@ ApplicationWindow {
         place(x, y)
     }
 
+    // A wide monitor shows the last column sliced at the edge, with nothing
+    // after it. Keep the grid one column and a couple of rows past the window.
+    function fillGrid() {
+        if (table.width < 40 || table.height < 40)
+            return
+        const across = table.width + frozenW + cellW
+        let used = 0
+        let columns = 0
+        while (columns < 256 && used < across) {
+            used += backend.columnWidth(columns)
+            columns++
+        }
+        const rows = Math.min(10000, Math.ceil((table.height + frozenH) / cellH) + 2)
+        backend.ensureGrid(rows, columns)
+    }
+
     function request(action) {
         commitPending()
         if (backend.dirty && !discardConfirmed) {
@@ -330,14 +352,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+A"; enabled: !win.keysTaken; onActivated: backend.selectAll() }
     Shortcut { sequence: "Ctrl+F"; enabled: !confirm.opened && !formatPopup.opened; onActivated: win.openFind() }
     Shortcut { sequence: "Ctrl+Shift+F"; enabled: !win.keysTaken; onActivated: backend.toggleFreeze() }
+    Shortcut { sequence: "Ctrl+Shift+L"; enabled: !win.keysTaken; onActivated: prefs.showStatus = !prefs.showStatus }
     Shortcut { sequence: "Ctrl+1"; enabled: !win.keysTaken; onActivated: formatPopup.open() }
     Shortcut { sequence: "Ctrl+Alt+R"; enabled: !win.keysTaken; onActivated: win.startRename() }
     Shortcut { sequence: "Ctrl+Alt+W"; enabled: !win.keysTaken; onActivated: win.requestDeleteSheet() }
-    Shortcut { sequence: "1"; enabled: formatPopup.opened; onActivated: win.applyFormat("general") }
-    Shortcut { sequence: "2"; enabled: formatPopup.opened; onActivated: win.applyFormat("currency") }
-    Shortcut { sequence: "3"; enabled: formatPopup.opened; onActivated: win.applyFormat("percent") }
-    Shortcut { sequence: "4"; enabled: formatPopup.opened; onActivated: win.applyFormat("date") }
-    Shortcut { sequence: "5"; enabled: formatPopup.opened; onActivated: win.applyFormat("text") }
     Shortcut { sequence: "Ctrl+T"; enabled: !win.keysTaken; onActivated: backend.addSheet() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + 1) % backend.sheetNames.length) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + backend.sheetNames.length - 1) % backend.sheetNames.length) }
@@ -374,6 +392,7 @@ ApplicationWindow {
             frozenSide.forceLayout()
             frozenCorner.forceLayout()
             Qt.callLater(win.followPin)
+            Qt.callLater(win.fillGrid)
         }
     }
 
@@ -934,7 +953,8 @@ ApplicationWindow {
                     implicitWidth: 0
                     implicitHeight: 0
                     clip: true
-                    onWidthChanged: if (width > 40) win.reveal()
+                    onWidthChanged: if (width > 40) { win.fillGrid(); win.reveal() }
+                    onHeightChanged: if (height > 40) win.fillGrid()
                     onContentYChanged: if (contentY < win.pinOriginY()) contentY = win.pinOriginY()
                     onContentXChanged: if (contentX < win.pinOriginX()) contentX = win.pinOriginX()
                     model: backend
@@ -1134,8 +1154,9 @@ ApplicationWindow {
             }
 
             Item {
+                visible: prefs.showStatus
                 Layout.fillWidth: true
-                Layout.preferredHeight: 30
+                Layout.preferredHeight: prefs.showStatus ? 30 : 0
                 LayoutMirroring.enabled: win.rightToLeft
                 LayoutMirroring.childrenInherit: true
 
@@ -1244,6 +1265,7 @@ ApplicationWindow {
                         { keys: "Ctrl+A", action: qsTr("Select everything") },
                         { keys: "Ctrl+F", action: qsTr("Find") },
                         { keys: "Ctrl+Shift+F", action: qsTr("Freeze or unfreeze panes") },
+                        { keys: "Ctrl+Shift+L", action: qsTr("Show or hide the status line") },
                         { keys: "Ctrl+1", action: qsTr("Format the selection") },
                         { keys: "Ctrl+Alt+R", action: qsTr("Rename the sheet") },
                         { keys: "Ctrl+Alt+W", action: qsTr("Delete the sheet") },
@@ -1298,9 +1320,21 @@ ApplicationWindow {
             radius: theme.radius
         }
         contentItem: ColumnLayout {
+            id: formatChoices
+            readonly property var codes: ({ "1": "general", "2": "currency", "3": "percent", "4": "date", "5": "text" })
             spacing: 2
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
+            // A modal popup keeps the window's Shortcuts from firing, so the
+            // menu takes its own number keys.
+            focus: true
+            Keys.onPressed: function(event) {
+                const code = formatChoices.codes[event.text]
+                if (code === undefined)
+                    return
+                win.applyFormat(code)
+                event.accepted = true
+            }
             Label {
                 text: qsTr("Format")
                 bottomPadding: 6

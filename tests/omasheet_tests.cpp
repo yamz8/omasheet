@@ -1426,6 +1426,8 @@ private slots:
         Backend backend;
         FakePicker picker;
 
+        QCoreApplication::setOrganizationName("omasheet");
+        QCoreApplication::setOrganizationDomain("omasheet");
         QQmlApplicationEngine engine;
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
@@ -1473,6 +1475,15 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(backend.cellRaw(2, 0), "=SUM(A1:A2)");
         QCOMPARE(backend.cellDisplay(2, 0), QLocale().toString(5));
+
+        // Ctrl+1 opens the format menu, and its number picks a format.
+        auto *formatPopup = window->findChild<QObject *>("formatPopup");
+        backend.setCurrent(2, 0);
+        QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
+        QTRY_VERIFY(formatPopup->property("opened").toBool());
+        QTest::keyClick(window, '2');
+        QTRY_VERIFY(!formatPopup->property("visible").toBool());
+        QCOMPARE(backend.cellFormat(2, 0), "currency");
 
         // The Save caption reads on the accent: black on the fallback yellow.
         auto *help = window->findChild<QObject *>("help");

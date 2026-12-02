@@ -34,6 +34,8 @@ int main(int argc, char *argv[]) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
+    app.setOrganizationName("omasheet");
+    app.setOrganizationDomain("omasheet");
     app.setApplicationName("omasheet");
     app.setApplicationVersion("0.1.0");
     app.setDesktopFileName("omasheet");

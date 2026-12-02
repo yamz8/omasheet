@@ -79,6 +79,7 @@
   "Sheet files": "Arkfiler",
   "Shortcuts": "Genveje",
   "Show or hide the shortcuts": "Vis eller skjul genvejene",
+  "Show or hide the status line": "Vis eller skjul statuslinjen",
   "Sum %1 · %2": "Sum %1 · %2",
   "The XDG desktop portal file chooser is not available.": "XDG-skrivebordets filvælger er ikke tilgængelig.",
   "The portal file picker failed: %1": "Filvælgeren fejlede: %1",

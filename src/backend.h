@@ -95,6 +95,8 @@ public:
     Q_INVOKABLE void setActiveSheet(int index);
     Q_INVOKABLE int columnWidth(int column) const;
     Q_INVOKABLE int gridWidth() const;
+    // Grow the grid so a wide window is not left with a cut-off last column.
+    Q_INVOKABLE void ensureGrid(int rows, int columns);
     Q_INVOKABLE void setColumnWidth(int column, int width);
     Q_INVOKABLE void setFreezeRows(int rows);
     Q_INVOKABLE void toggleFreeze();

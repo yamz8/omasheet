@@ -919,6 +919,10 @@ void Backend::fill(bool down) {
     commitChanges(std::move(changes));
 }
 
+void Backend::ensureGrid(int rows, int columns) {
+    ensureSize(rows, columns);
+}
+
 void Backend::ensureSize(int rows, int columns) {
     rows = qBound(kMinRows, rows, kMaxRows);
     columns = qBound(kMinColumns, columns, kMaxColumns);
