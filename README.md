@@ -1,4 +1,6 @@
-![A budget in Omasheet, with money, a pinned header, and a summary](share/screenshot.png)
+![Demo of Omasheet](share/demo.gif)
+
+[Watch the demo video](share/demo.mp4)
 
 Omasheet is a spreadsheet you drive from the keyboard. A cell holds text, a number, or a formula that starts with `=`.
 
