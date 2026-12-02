@@ -264,6 +264,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: !win.keysTaken; onActivated: backend.setActiveSheet((backend.activeSheet + backend.sheetNames.length - 1) % backend.sheetNames.length) }
     Shortcut { sequence: "?"; enabled: !formula.activeFocus && !confirm.opened; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "F1"; enabled: !formula.activeFocus && !confirm.opened; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Down"; enabled: help.opened; onActivated: helpFlick.contentY = Math.min(helpFlick.contentY + 48, Math.max(0, helpFlick.contentHeight - helpFlick.height)) }
+    Shortcut { sequence: "Up"; enabled: help.opened; onActivated: helpFlick.contentY = Math.max(0, helpFlick.contentY - 48) }
 
     // Letter keys start a cell, so quit is Ctrl+Q rather than Q. The dialog's
     // own letters are shortcuts only while it is open.
@@ -397,6 +399,8 @@ ApplicationWindow {
                         anchors.rightMargin: 10
                         visible: formula.text.length === 0 && !formula.activeFocus
                         text: qsTr("Value or =formula")
+                        LayoutMirroring.enabled: false
+                        horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
                         color: theme.colors.muted || theme.foreground
                         opacity: 0.75
                         verticalAlignment: Text.AlignVCenter
@@ -411,6 +415,10 @@ ApplicationWindow {
                         anchors.leftMargin: 10
                         anchors.rightMargin: 10
                         verticalAlignment: Text.AlignVCenter
+                        // Mirroring would flip this back to the left. The address
+                        // sits on the right in Arabic, so the text starts there too.
+                        LayoutMirroring.enabled: false
+                        horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
                         color: theme.foreground
                         selectionColor: theme.accent
                         selectedTextColor: theme.accentForeground
@@ -431,27 +439,62 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: win.finding ? 40 : 0
                 color: win.wash(0.05)
-                TextField {
-                    id: findField
-                    objectName: "findField"
+                clip: true
+
+                // A plain field. A Material TextField floats its placeholder and
+                // grows past this bar, covering the column letters.
+                Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    placeholderText: qsTr("Find")
-                    font.pixelSize: 14
-                    color: theme.foreground
-                    Material.accent: theme.accent
-                    Material.foreground: theme.foreground
-                    Keys.onEscapePressed: function(event) { win.closeFind(); event.accepted = true }
-                    Keys.onReturnPressed: function(event) {
-                        backend.findNext(text, !(event.modifiers & Qt.ShiftModifier))
-                        event.accepted = true
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    height: 28
+                    radius: Math.min(4, theme.radius)
+                    color: theme.background
+                    border.width: 1
+                    border.color: theme.accent
+                    clip: true
+                    LayoutMirroring.enabled: win.rightToLeft
+                    LayoutMirroring.childrenInherit: true
+
+                    Label {
+                        id: findLabel
+                        anchors.left: parent.left
+                        anchors.leftMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Find")
+                        color: theme.accent
+                        font.pixelSize: 12
+                        font.bold: true
                     }
-                    Keys.onEnterPressed: function(event) {
-                        backend.findNext(text, !(event.modifiers & Qt.ShiftModifier))
-                        event.accepted = true
+                    TextInput {
+                        id: findField
+                        objectName: "findField"
+                        anchors.left: findLabel.right
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        verticalAlignment: Text.AlignVCenter
+                        LayoutMirroring.enabled: false
+                        horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
+                        color: theme.foreground
+                        selectionColor: theme.accent
+                        selectedTextColor: theme.accentForeground
+                        font.pixelSize: 14
+                        clip: true
+                        selectByMouse: true
+                        Keys.onEscapePressed: function(event) { win.closeFind(); event.accepted = true }
+                        Keys.onReturnPressed: function(event) {
+                            backend.findNext(text, !(event.modifiers & Qt.ShiftModifier))
+                            event.accepted = true
+                        }
+                        Keys.onEnterPressed: function(event) {
+                            backend.findNext(text, !(event.modifiers & Qt.ShiftModifier))
+                            event.accepted = true
+                        }
                     }
                 }
             }
@@ -784,8 +827,13 @@ ApplicationWindow {
                 contentWidth: sheetTabs.width
                 flickableDirection: Flickable.HorizontalFlick
                 clip: true
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
                 Row {
                     id: sheetTabs
+                    // A Row is placed by x, which mirroring does not flip. Keep
+                    // the first sheet at the start edge: left, or right in Arabic.
+                    x: win.rightToLeft ? Math.max(0, parent.width - width) : 0
                     spacing: 4
                     Repeater {
                         model: backend.sheetNames
@@ -805,15 +853,19 @@ ApplicationWindow {
                                 font.pixelSize: 12
                                 color: index === backend.activeSheet ? theme.accentForeground : theme.foreground
                             }
-                            TextField {
+                            TextInput {
                                 id: renameInput
                                 anchors.fill: parent
-                                anchors.leftMargin: 6
-                                anchors.rightMargin: 6
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
                                 visible: renaming
-                                text: modelData
+                                verticalAlignment: Text.AlignVCenter
+                                horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
+                                color: index === backend.activeSheet ? theme.accentForeground : theme.foreground
+                                selectionColor: theme.background
+                                selectedTextColor: theme.foreground
                                 font.pixelSize: 12
-                                color: theme.foreground
+                                clip: true
                                 selectByMouse: true
                                 onVisibleChanged: if (visible) {
                                     text = modelData
@@ -870,7 +922,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 22
-        width: Math.min(564, win.width - 48)
+        width: Math.min(860, win.width - 48)
         height: Math.min(helpColumn.implicitHeight + 48, win.height - 48)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         enter: Transition {}
@@ -884,10 +936,13 @@ ApplicationWindow {
         }
 
         contentItem: Flickable {
+            id: helpFlick
             clip: true
             contentWidth: width
             contentHeight: helpColumn.implicitHeight
             flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             ColumnLayout {
                 id: helpColumn
@@ -904,8 +959,14 @@ ApplicationWindow {
                     bottomPadding: 4
                 }
 
-                Repeater {
-                    model: [
+                GridLayout {
+                    columns: help.availableWidth < 620 ? 1 : 2
+                    columnSpacing: 28
+                    rowSpacing: 4
+                    Layout.fillWidth: true
+
+                    Repeater {
+                        model: [
                         { keys: "↑ ↓ ← →", action: qsTr("Move between cells") },
                         { keys: "Shift+↑ ↓ ← →", action: qsTr("Extend the selection") },
                         { keys: "Enter", action: qsTr("Move down") },
@@ -947,14 +1008,17 @@ ApplicationWindow {
                     ]
                     delegate: RowLayout {
                         required property var modelData
-                        spacing: 16
+                        spacing: 12
                         Layout.fillWidth: true
+                        Layout.preferredWidth: help.availableWidth < 620 ? help.availableWidth : (help.availableWidth - 28) / 2
+                        Layout.alignment: Qt.AlignTop
                         Label {
-                            Layout.preferredWidth: 128
+                            Layout.preferredWidth: 136
+                            Layout.alignment: Qt.AlignTop
                             text: modelData.keys
                             color: theme.accent
                             font.bold: true
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                         }
                         Label {
                             Layout.fillWidth: true
@@ -963,6 +1027,7 @@ ApplicationWindow {
                             color: theme.foreground
                             font.pixelSize: 13
                         }
+                    }
                     }
                 }
             }
@@ -1008,11 +1073,32 @@ ApplicationWindow {
                 delegate: Button {
                     required property var modelData
                     Layout.fillWidth: true
+                    Layout.preferredHeight: 36
                     flat: true
-                    text: modelData.key + "  " + modelData.name
+                    leftPadding: 4
+                    rightPadding: 4
+                    topPadding: 0
+                    bottomPadding: 0
                     onClicked: win.applyFormat(modelData.code)
                     Material.foreground: theme.foreground
                     Material.roundedScale: theme.radius
+                    contentItem: RowLayout {
+                        spacing: 12
+                        LayoutMirroring.enabled: win.rightToLeft
+                        LayoutMirroring.childrenInherit: true
+                        Label {
+                            text: modelData.key
+                            color: theme.accent
+                            font.bold: true
+                            font.pixelSize: 14
+                        }
+                        Label {
+                            text: modelData.name
+                            color: theme.foreground
+                            font.pixelSize: 14
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
                 }
             }
         }
